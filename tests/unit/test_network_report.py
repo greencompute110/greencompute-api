@@ -743,12 +743,20 @@ def test_public_gpu_counts_are_bands_rounded_down_never_exact(env):
     # 24 listed, 16 online, none under contract.
     assert (gpus["detail"], gpus["total"], gpus["on_demand"], gpus["online"], gpus["under_contract"]) == (
         "bands", "20+", "20+", "10+", None)
-    assert gpus["by_model"] == [{"gpu_model": "rtx4090", "label": "RTX 4090", "gpus": "10+"},
-                                {"gpu_model": "rtx5090", "label": "RTX 5090", "gpus": "5+"}]
-    # Providers by label, with their types and a share rounded down to 5%: 53.3% and 46.7%.
+    # Each type: its memory, how many, how many online (16 RTX 4090 with 8 online; 8 RTX 5090, all online).
+    assert gpus["models"] == 2 and gpus["by_model"] == [
+        {"gpu_model": "rtx4090", "label": "RTX 4090", "vram_gb": 24, "gpus": "10+", "online": "5+",
+         "under_contract": None},
+        {"gpu_model": "rtx5090", "label": "RTX 5090", "vram_gb": 32, "gpus": "5+", "online": "5+",
+         "under_contract": None}]
+    # Providers by label: what each has, by type, and a share rounded down to 5% (53.3% and 46.7%).
     assert gpus["providers"] == [
-        {"provider": "Farmer A", "types": ["RTX 4090"], "share_pct": 50, "share": "50%+"},
-        {"provider": "Unassigned", "types": ["RTX 5090"], "share_pct": 45, "share": "45%+"}]
+        {"provider": "Farmer A", "gpus": "10+", "types": ["RTX 4090"],
+         "by_model": [{"gpu_model": "rtx4090", "label": "RTX 4090", "gpus": "10+"}],
+         "share_pct": 50, "share": "50%+"},
+        {"provider": "Unassigned", "gpus": "5+", "types": ["RTX 5090"],
+         "by_model": [{"gpu_model": "rtx5090", "label": "RTX 5090", "gpus": "5+"}],
+         "share_pct": 45, "share": "45%+"}]
     assert gpus["provider_count"] == 1 and gpus["listed_within_days"] == 30
     # No exact count, machine count or name anywhere in what the public gets.
     text = json.dumps(public)
@@ -756,7 +764,7 @@ def test_public_gpu_counts_are_bands_rounded_down_never_exact(env):
                 "_share"):
         assert key not in text, key
     assert not any(isinstance(v, int) and not isinstance(v, bool) for k, v in gpus.items()
-                   if k not in ("listed_within_days", "provider_count"))
+                   if k not in ("listed_within_days", "provider_count", "models"))
     # Staff always see the exact counts.
     assert report.build(env.sf, admin=True, now=NOW)["gpus"]["gpus"] == 24
     # Providers can be left out altogether, in either detail.
@@ -792,8 +800,11 @@ def test_bands_never_round_up(env):
 
 def test_a_lone_provider_shows_all_of_the_capacity(env):
     gpus = report.build(env.sf, now=NOW)["gpus"]
-    assert gpus["providers"] == [{"provider": "Unassigned", "types": ["RTX 4090", "RTX 5090"], "share_pct": 100,
-                                  "share": "100%"}]
+    assert gpus["providers"] == [{
+        "provider": "Unassigned", "gpus": "20+", "types": ["RTX 4090", "RTX 5090"],
+        "by_model": [{"gpu_model": "rtx4090", "label": "RTX 4090", "gpus": "10+"},
+                     {"gpu_model": "rtx5090", "label": "RTX 5090", "gpus": "5+"}],
+        "share_pct": 100, "share": "100%"}]
     assert gpus["provider_count"] == 0
 
 
@@ -836,8 +847,15 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     assert (public["total"], public["on_demand"], public["under_contract"]) == ("70+", "20+", "50+")
     assert [(m["label"], m["gpus"]) for m in public["by_model"]] == [
         ("H100", "10+"), ("RTX 4090", "10+"), ("RTX 5090", "40+")]
-    assert public["providers"][0] == {"provider": "Farmer A", "types": ["RTX 4090", "RTX 5090"], "share_pct": 60,
-                                      "share": "60%+"}
+    assert public["providers"][0] == {
+        "provider": "Farmer A", "gpus": "40+", "types": ["RTX 4090", "RTX 5090"],
+        "by_model": [{"gpu_model": "rtx4090", "label": "RTX 4090", "gpus": "5+"},
+                     {"gpu_model": "rtx5090", "label": "RTX 5090", "gpus": "40+"}],
+        "share_pct": 60, "share": "60%+"}
+    # Each type says its memory and what is under contract: the H100s are all under contract.
+    assert [(m["label"], m["vram_gb"], m["online"], m["under_contract"]) for m in public["by_model"]] == [
+        ("H100", 80, "0", "10+"), ("RTX 4090", 24, "5+", None), ("RTX 5090", 32, "5+", "40+")]
+    assert public["models"] == 3
 
     # Payments received are revenue on the day they arrived, on either basis, and are bought back.
     status, payment = call("POST", f"/platform/admin/contracts/{cid}/payments",

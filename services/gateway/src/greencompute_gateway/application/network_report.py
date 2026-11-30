@@ -472,6 +472,18 @@ def _rate_cents(gpu_model: str, fallback: float = 0.0) -> float:
     return float(rate) if rate is not None else float(fallback or 0.0)
 
 
+# Memory per GPU of types that can be under contract but aren't rented on
+# demand (the protocol's GPU_VRAM_GB covers the on-demand ones). For display.
+_VRAM_GB = {"rtx3090": 24, "a4000": 16, "a5000": 24, "a6000": 48, "l40s": 48, "a100": 80, "h100": 80, "h200": 141}
+
+
+def _vram_gb(gpu_model: str) -> int | None:
+    """Memory per GPU of a type we know; None otherwise."""
+    from greencompute_protocol import GPU_VRAM_GB
+
+    return GPU_VRAM_GB.get(gpu_model) or _VRAM_GB.get(gpu_model)
+
+
 def _gpu_summary(listed: list[dict], contracted: list[dict], farmers: dict[str, dict], *, admin: bool) -> dict:
     """Counts of on-demand machines (`listed`) and GPUs under contract
     (`contracted`, from contract_capacity), in total, by type and by farmer,
@@ -494,7 +506,7 @@ def _gpu_summary(listed: list[dict], contracted: list[dict], farmers: dict[str, 
             models.setdefault(m["gpu_model"], (m["label"], [], []))[1].append(m)
         for c in under:
             models.setdefault(c["gpu_model"], (c["label"], [], []))[2].append(c)
-        return [{"gpu_model": key, "label": label, **tally(mine, theirs)}
+        return [{"gpu_model": key, "label": label, "vram_gb": _vram_gb(key), **tally(mine, theirs)}
                 for key, (label, mine, theirs) in sorted(models.items(), key=lambda kv: kv[1][0])]
 
     def value(rows: list[dict], under: list[dict]) -> float:
@@ -555,24 +567,35 @@ def _share_band(pct: float, *, alone: bool) -> tuple[int, str]:
 
 
 def _gpu_bands(summary: dict, *, show_providers: bool) -> dict:
-    """The summary as the public gets it by default: bands, no counts."""
+    """The summary as the public gets it by default: bands, no counts. Laid
+    out for a dashboard: the totals, each GPU type (memory, how many, how
+    many online, how many under contract) and each provider's capacity
+    (how many GPUs, of which types, and its share)."""
     with_gpus = [f for f in summary["by_farmer"] if f["total_gpus"] > 0]
     providers = []
     for f in with_gpus if show_providers else []:
         width, words = _share_band(f["_share"], alone=len(with_gpus) == 1)
+        mine = [m for m in f["by_model"] if m["total_gpus"] > 0]
         providers.append({
             "provider": f["farmer"],
-            "types": [m["label"] for m in f["by_model"] if m["total_gpus"] > 0],
+            "gpus": _band(f["total_gpus"]),
+            "types": [m["label"] for m in mine],
+            "by_model": [{"gpu_model": m["gpu_model"], "label": m["label"], "gpus": _band(m["total_gpus"])}
+                         for m in mine],
             "share_pct": width, "share": words,
         })
+    models = [m for m in summary["by_model"] if m["total_gpus"] > 0]
     return {
         "detail": "bands",
         "total": _band(summary["total_gpus"]),
         "on_demand": _band(summary["gpus"]),
         "online": _band(summary["online_gpus"]),
         "under_contract": _band(summary["contract_gpus"]) if summary["contract_gpus"] else None,
-        "by_model": [{"gpu_model": m["gpu_model"], "label": m["label"], "gpus": _band(m["total_gpus"])}
-                     for m in summary["by_model"] if m["total_gpus"] > 0],
+        "models": len(models),
+        "by_model": [{"gpu_model": m["gpu_model"], "label": m["label"], "vram_gb": m["vram_gb"],
+                      "gpus": _band(m["total_gpus"]), "online": _band(m["online_gpus"]),
+                      "under_contract": _band(m["contract_gpus"]) if m["contract_gpus"] else None}
+                     for m in models],
         "providers": providers,
         # How many named providers there are; not said when they aren't listed.
         "provider_count": sum(1 for f in with_gpus if f["farmer"] != UNASSIGNED) if show_providers else None,
