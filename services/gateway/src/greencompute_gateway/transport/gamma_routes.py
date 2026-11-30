@@ -15,7 +15,7 @@ An account's own (API key or signed request, scope read):
 
 Staff (admin key), kept out of the public spec:
 - GET /platform/admin/gamma: the weekly limit, this week, what is waiting.
-- PUT /platform/admin/gamma/settings: {"weekly_limit_usd": 1000 | null}.
+- PUT /platform/admin/gamma/settings: {"weekly_limit_usd": 10 | null}.
 """
 from __future__ import annotations
 
@@ -66,8 +66,6 @@ def gamma_balance(hotkey: str | None = Query(None, min_length=40, max_length=64,
     are given when the request is signed by the hotkey itself (btauth/1) or
     the account is nothing but that hotkey's gamma; otherwise they are null,
     so nobody can read another account's balance from its wallet address.
-    `waiting_usd` is gamma the hotkey spent that is waiting for our weekly
-    gamma limit: it is credited in a later week, oldest spend first.
     Spends are credited within about a minute of finalizing (`as_of_block`
     is the last block read)."""
     from greencompute_gateway.transport import security
@@ -103,14 +101,10 @@ def gamma_spent() -> JSONResponse:
 def gamma_info() -> JSONResponse:
     """The netuid, our service hotkey, the commands to mint and spend gamma,
     how to sign requests, and what the chain says about gamma on SN110 as of
-    the watcher's last read (`chain`: gamma_enabled, service_url).
-
-    `limit`: we credit gamma up to a weekly limit (`weekly_usd`, null when
-    there is none; weeks run Monday to Sunday, UTC). Gamma spent above what
-    is left (`remaining_this_week_usd`) is never lost: it waits and is
-    credited in a later week, oldest spend first. `credits_now` says
-    whether gamma spent now is credited at once, `next_credit_from` the day
-    it would start to be credited otherwise."""
+    the watcher's last read (`chain`: gamma_enabled, service_url)."""
+    # `limit` in the reply (the weekly gamma limit and where the week
+    # stands; application/gamma.py) is left out of this public description
+    # for now, at the owner's request. The Billing page reads it.
     status = gamma_app.chain_status(_session_factory()) or {}
     body = {
         **gamma.how_to_pay(),
@@ -131,7 +125,8 @@ def gamma_info() -> JSONResponse:
     return _json(body)
 
 
-@router.get("/platform/billing/gamma", tags=["gamma"], summary="Your gamma payments, credited and waiting")
+# Kept out of the public API reference for now, with the weekly limit it reports on.
+@router.get("/platform/billing/gamma", include_in_schema=False)
 def my_gamma(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
@@ -185,7 +180,7 @@ def admin_gamma_settings(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
-    """{"weekly_limit_usd": 1000} sets the weekly limit, null removes it, 0
+    """{"weekly_limit_usd": 10} sets the weekly limit, null removes it, 0
     makes every spend wait. Gamma already waiting is credited by the next
     watcher tick as far as the new limit allows."""
     _admin(authorization, x_api_key)

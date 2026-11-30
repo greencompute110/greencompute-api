@@ -23,7 +23,7 @@ service is all revenue, which anyone can read on chain. Treasury spends are
 recorded as buybacks and never credited to anyone.
 
 Gamma pays us nothing in hand, so how much credit it buys is limited: a
-weekly limit, $1,000 until staff set another (application/gamma.py). Gamma
+weekly limit, $10 until staff set another (application/gamma.py). Gamma
 spent above it waits and is credited in a later week; it is never refused.
 
 Settings (gateway env):
@@ -170,8 +170,7 @@ def services_document() -> dict:
         "description": (
             "GPU rentals (RTX 4090 and 5090, billed by the minute) and OpenAI-compatible inference on "
             "Bittensor subnet 110. Pay with gamma: spend SN110 gamma at our service hotkey and that hotkey's "
-            "account is credited $1 per gamma; then call the API with btauth/1-signed requests. Gamma is "
-            "credited up to a weekly limit (see `limits`); what is over it is credited in a later week."
+            "account is credited $1 per gamma; then call the API with btauth/1-signed requests."
         ),
         "publishers": publishers,
         "services": [

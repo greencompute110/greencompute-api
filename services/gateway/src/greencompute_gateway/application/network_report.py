@@ -1190,6 +1190,10 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
         "to_buy_back_cents": due,
         "to_buy_back_usd": _usd(due),
         "bought_back_usd": _usd(bought_cents),
+        # The same figure under the name the dashboard shows it by: what
+        # the treasury (the subnet owner) has bought back and burned.
+        "treasury_buyback_usd": _usd(bought_cents),
+        "treasury_buybacks": len(rows),
         "outstanding_cents": max(0, due - bought_cents),
         "outstanding_usd": _usd(max(0, due - bought_cents)),
         "paid_in_gamma_usd": _usd(by_customers),

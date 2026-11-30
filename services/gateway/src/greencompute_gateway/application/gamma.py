@@ -20,7 +20,7 @@ over to the next spend.
 
 The weekly limit. Gamma pays us nothing in hand (the customer burned alpha
 to mint it), so the owner limits how much credit it buys: at most
-`weekly_limit` cents of gamma credit a UTC week (Monday to Sunday; $1,000
+`weekly_limit` cents of gamma credit a UTC week (Monday to Sunday; $10
 until staff set another, None for no limit). A spend is never refused or
 lost, the chain has already destroyed the gamma: what fits under the limit
 is credited at once and the rest WAITS on its gamma_spends row
@@ -74,10 +74,12 @@ CURRENCY = "gamma"
 #: gamma on the subnet.
 STATE_KEY = "watcher:gamma:last_block"
 CHAIN_STATUS_KEY = "gamma:chain_status"
-#: key_value_state: {"weekly_limit_cents": 100000 | null}, set by staff.
+#: key_value_state: {"weekly_limit_cents": 1000 | null}, set by staff.
 SETTINGS_KEY = "gamma:settings"
-#: Gamma credit a UTC week until staff set another: $1,000.
-DEFAULT_WEEKLY_LIMIT_CENTS = 100_000
+#: Gamma credit a UTC week until staff set another: $10. The subnet owner's
+#: starting figure (2026-11-30): small on purpose, to see how much gamma is
+#: used before more is let through; staff raise it on the admin page.
+DEFAULT_WEEKLY_LIMIT_CENTS = 1_000
 MAX_WEEKLY_LIMIT_USD = 100_000_000
 # Waiting spends credited per tick at most (the rest next tick, 12 s on).
 RELEASE_BATCH = 200

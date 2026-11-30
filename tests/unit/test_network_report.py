@@ -651,6 +651,8 @@ def test_admin_report_has_everything_staff_need(env):
     paths = app.openapi()["paths"]
     app.openapi_schema = None
     assert "/platform/report" in paths and paths["/platform/report"]["get"]["security"] == []
+    # The public description gives the figures and says nothing of how they relate to exact counts.
+    assert not [w for w in ("rounded", "exact", "band") if w in json.dumps(paths["/platform/report"]).lower()]
     assert not [p for p in paths if p.startswith("/platform/admin/")]
 
 

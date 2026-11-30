@@ -52,6 +52,10 @@ G = 10**9  # raw units per gamma
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    return make_env(tmp_path, monkeypatch)
+
+
+def make_env(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path / 'gc.sqlite'}"
     repo = GatewayRepository(database_url=url, bootstrap=True)
     billing = BillingService(BillingRepository(database_url=url))
@@ -67,6 +71,9 @@ def env(tmp_path, monkeypatch):
     btauth.nonce_store.clear()
     gamma_app._ALERTED.clear()
     gamma_app._status_cache.update(at=0.0, value=None)
+    # The limit scenarios below are written against $1,000 a week; what ships
+    # is checked by test_the_shipped_limit_is_10_usd_a_week.
+    monkeypatch.setattr(gamma_app, "DEFAULT_WEEKLY_LIMIT_CENTS", 100_000)
     wallet_auth._ALERTED.clear()
     gamma_watcher._ticks["n"] = 0
     gamma_watcher._release_failures["n"] = 0
@@ -867,6 +874,27 @@ def next_week(weeks=1):
     return gamma_app.week_start(datetime.now(UTC)) + timedelta(days=7 * weeks, hours=1)
 
 
+def test_the_shipped_limit_is_10_usd_a_week(tmp_path, monkeypatch):
+    """The subnet owner's starting figure. A 25 gamma payment: $10 this week,
+    $10 next week, $5 the week after."""
+    assert gamma_app.DEFAULT_WEEKLY_LIMIT_CENTS == 1_000
+    shipped = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(gamma_app, "DEFAULT_WEEKLY_LIMIT_CENTS", 1_000)
+    assert gamma_app.get_settings(shipped.sf) == {"weekly_limit_usd": 10.0}
+    assert credit(shipped, CUSTOMER.ss58_address, 25 * G) == "credited"
+    user = owner_of(shipped, CUSTOMER.ss58_address)
+    assert balance_cents(shipped, user) == 1_000 and spend_rows(shipped, CUSTOMER.ss58_address) == [(1_000, 1_500)]
+    status = gamma_app.limit_status(shipped.sf, fresh=True)
+    monday = gamma_app.week_start(datetime.now(UTC)).date()
+    assert (status["weekly_usd"], status["remaining_this_week_usd"], status["waiting_usd"], status["credits_now"]) == (
+        "10.00", "0.00", "15.00", False)
+    assert status["next_credit_from"] == (monday + timedelta(days=14)).isoformat()
+    for week, balance in ((1, 2_000), (2, 2_500)):
+        assert gamma_app.release_waiting(shipped.sf, shipped.billing, now=next_week(week)) == 1
+        assert balance_cents(shipped, user) == balance
+    assert spend_rows(shipped, CUSTOMER.ss58_address) == [(2_500, 0)]
+
+
 def test_the_limit_is_1000_usd_a_week_until_staff_set_another(env):
     assert gamma_app.get_settings(env.sf) == {"weekly_limit_usd": 1000.0}
     status = gamma_app.limit_status(env.sf)
@@ -1110,9 +1138,15 @@ def test_an_account_sees_its_own_gamma_credited_and_waiting(env):
     gamma_app.set_weekly_limit(env.sf, None)
     gamma_app.release_waiting(env.sf, env.billing)
     assert signed("GET", "/platform/billing/gamma")[1]["waiting_note"] is None
+    # The public API reference says nothing of the weekly limit for now: not this route, and not in
+    # the descriptions of the routes that carry it.
     app.openapi_schema = None
-    assert "/platform/billing/gamma" in app.openapi()["paths"]
+    spec = app.openapi()
     app.openapi_schema = None
+    assert "/platform/billing/gamma" not in spec["paths"]
+    for path in ("/platform/gamma", "/gamma/balance", "/gamma/services.json"):
+        assert "limit" not in json.dumps(spec["paths"][path]).lower(), path
+    assert "weekly" not in call("GET", "/gamma/services.json")[1]["description"]
 
 
 def test_staff_are_told_when_waiting_gamma_keeps_failing_to_credit(env, monkeypatch):
