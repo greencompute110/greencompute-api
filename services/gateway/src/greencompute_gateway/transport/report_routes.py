@@ -58,10 +58,9 @@ def _found(value, what: str):
 @router.get("/platform/report", tags=["report"], summary="Network report: GPUs, revenue and buybacks")
 def network_report() -> JSONResponse:
     """Subnet 110's public figures: the GPUs the network has, by type and by
-    provider (under anonymous labels), and revenue per period (`period`:
-    quarter by default) in two flows: the normal flow through the website,
-    by currency (`by_currency`: card, USDC, USDT, TAO, alpha, and gamma,
-    which customers burn on chain), and contracts agreed directly
+    provider (under anonymous labels), and revenue in US dollars per period
+    (`period`: quarter by default) in two flows: the normal flow through
+    the website (`normal_usd`), and contracts agreed directly
     (`contracts`: label, term, GPU type and what was received; never a
     name). Money figures run through `revenue.through` (the end of the
     last completed week unless `revenue.public_through` says otherwise).

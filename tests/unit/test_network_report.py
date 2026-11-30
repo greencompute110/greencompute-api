@@ -51,6 +51,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("greencompute_gateway.infrastructure.price_feed.get_price", lambda currency: 400.0)
     report._forget_cache()
     sf = repo.session_factory
+    # The scenarios below read the public split by payment method; that it is off as shipped
+    # is checked by test_the_public_report_gives_usd_totals_only.
+    monkeypatch.setitem(report.DEFAULT_SETTINGS, "show_currencies", True)
     with session_scope(sf) as s:
         for uid in ("cust", "staff-test"):
             s.add(UserORM(user_id=uid, username=uid, email=f"{uid}@x.io", display_name=uid, profile_metadata={},
@@ -1003,3 +1006,39 @@ def test_a_recorded_contract_payment_can_be_corrected(env):
         assert call("PATCH", f"/platform/admin/contract-payments/{pid}", bad, key="gk_admin")[0] == 400, bad
     assert call("PATCH", "/platform/admin/contract-payments/nope", {"note": "x"}, key="gk_admin")[0] == 404
     assert report.build(env.sf, admin=True, now=NOW)["revenue"]["contracts_usd"] == "150.50"
+
+
+def test_the_public_report_gives_usd_totals_only(env, monkeypatch):
+    """As shipped the public report says what came in, in US dollars, and not
+    what it was paid in; staff see the split, and can switch it on for all."""
+    monkeypatch.setitem(report.DEFAULT_SETTINGS, "show_currencies", False)
+    assert report.get_settings(env.sf)["show_currencies"] is False
+    day = NOW - timedelta(days=3)
+    ledger(env, "card", 2000, ref="stripe:cs_1", when=day)
+    ledger(env, "tao", 4000, ref="tao:9131128:42", when=day)
+    ledger(env, "gamma", 700, ref="gamma:110:0:svc:hk:7", when=day)
+    contract = report.create_contract(env.sf, {"name": "Lab", "starts_on": "2026-11-01", "term_months": 2})
+    report.record_contract_payment(env.sf, contract["contract_id"], received_on="2026-11-10", amount_usd=9000)
+    public = report.build(env.sf, now=NOW)
+    revenue = public["revenue"]
+    assert (revenue["total_usd"], revenue["normal_usd"], revenue["contracts_usd"]) == ("9067.00", "67.00", "9000.00")
+    for key in ("by_method", "by_currency", "paid_in_usd"):
+        assert key not in revenue, key
+    assert set(revenue["periods"][0]) == {"start", "end", "counted_from", "complete", "usd", "normal_usd",
+                                          "contract_usd", "to_buy_back_usd"}
+    assert (revenue["periods"][0]["usd"], revenue["periods"][0]["to_buy_back_usd"]) == ("9067.00", "9060.00")
+    text = json.dumps(revenue)
+    assert not [w for w in ("card", "crypto", "usdc", "usdt", "tao_", "alpha", "gamma") if w in text.lower()]
+    assert "US dollars" in revenue["basis_text"]
+    # The buyback sums still say what customers bought back themselves by paying in gamma.
+    assert public["buybacks"]["paid_in_gamma_usd"] == "7.00"
+    # Staff see every currency whatever the setting.
+    staff = report.build(env.sf, admin=True, now=NOW)["revenue"]
+    assert {c["currency"]: c["usd"] for c in staff["by_currency"]}["tao"] == "40.00" and "by_method" in staff
+    # Switched on, the public report has the split too.
+    report.update_settings(env.sf, {"show_currencies": True})
+    shown = report.build(env.sf, now=NOW)["revenue"]
+    assert {c["currency"]: c["usd"] for c in shown["by_currency"]}["tao"] == "40.00"
+    assert shown["periods"][0]["gamma_usd"] == "7.00"
+    with pytest.raises(report.ReportError):
+        report.update_settings(env.sf, {"show_currencies": "yes"})

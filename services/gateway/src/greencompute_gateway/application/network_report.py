@@ -51,8 +51,9 @@ each was received, on either basis. Gamma counts when it is credited: gamma
 that is waiting for the weekly gamma limit (application/gamma.py) is revenue
 in the week it is credited.
 
-Anyone may see the revenue once the report is published: the two flows,
-the normal flow by currency, and the contracts (settings.show_contracts)
+Anyone may see the revenue once the report is published, in US dollars:
+the total and its two flows (split by what it was paid in only when
+settings.show_currencies is on), and the contracts (settings.show_contracts)
 under labels ("Contract A") with their term, GPU type and what was
 received, never a customer's name or what the contract is worth.
 
@@ -132,6 +133,10 @@ DEFAULT_SETTINGS = {
     # Whether the public report lists the contracts (a label, the term, the
     # GPU type, what was received): never a customer's name or the value.
     "show_contracts": True,
+    # Whether the public report splits revenue by what it was paid in (card,
+    # USDC, USDT, TAO, alpha, gamma). Off: totals in US dollars only, as the
+    # other subnets' buyback pages give them. Staff always see the split.
+    "show_currencies": False,
     "listed_within_days": 30,
     "excluded_user_ids": [],
     # Whether the public report says what farmers were paid (totals only).
@@ -148,6 +153,13 @@ BASES = {
             "chargebacks.",
     "usage": "What was charged for compute (GPU rentals, private models, shared model requests and saved disks), "
              "plus contract payments received.",
+}
+# The same two, as the public report words them while it gives US dollar
+# totals only (settings.show_currencies off): nothing about payment methods.
+BASES_IN_USD = {
+    "paid": "What customers paid, through the website and on contracts, in US dollars: without bonuses, and less "
+            "chargebacks.",
+    "usage": "What was charged for compute, plus contract payments received, in US dollars.",
 }
 METHODS = (("gamma", "Gamma"), ("contract", "Contracts"), ("card", "Card"), ("crypto", "Crypto"))
 # What came in through the website ("normal flow"), by what it was paid in:
@@ -212,7 +224,8 @@ def update_settings(session_factory, changes: dict) -> dict:
     for key, value in (changes or {}).items():
         if key not in DEFAULT_SETTINGS:
             raise ReportError(f"unknown setting {key!r}; choose from {sorted(DEFAULT_SETTINGS)}")
-        if key in ("published", "show_farmer_payments", "show_providers", "show_gpu_hours", "show_contracts"):
+        if key in ("published", "show_farmer_payments", "show_providers", "show_gpu_hours", "show_contracts",
+                   "show_currencies"):
             if not isinstance(value, bool):
                 raise ReportError(f"{key} must be true or false")
         elif key == "period":
@@ -1451,6 +1464,15 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
         # Single days are staff's; so is what a buyback today would take.
         out["revenue"].pop("days", None)
         out["buybacks"].pop("settle_now_usd", None)
+        if not settings["show_currencies"]:
+            # Totals in US dollars only: the total, the normal flow and the
+            # contracts, with nothing about what a payment was made in.
+            for key in ("by_method", "by_currency", "paid_in_usd"):
+                out["revenue"].pop(key, None)
+            out["revenue"]["basis_text"] = BASES_IN_USD[settings["revenue_basis"]]
+            for row in out["revenue"]["periods"]:
+                for key in ("gamma_usd", "card_usd", "crypto_usd", *(f"{c}_usd" for c in CRYPTO)):
+                    row.pop(key, None)
         if settings["show_contracts"]:
             through = revenue["through"]
             out["contracts"] = public_contracts(
