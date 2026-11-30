@@ -28,6 +28,7 @@ from greencompute_persistence.orm import (
     CryptoInvoiceORM,
     DeploymentORM,
     GammaSpendORM,
+    KeyValueStateORM,
     LedgerEntryORM,
     NodeFarmerORM,
     NodeInventoryORM,
@@ -128,6 +129,64 @@ def test_nothing_is_public_until_published(env):
     assert call("GET", "/platform/report")[0] == 404
 
 
+def test_gpus_and_money_are_two_public_pages_kept_apart(env):
+    """The network report is the GPUs and nothing about money; revenue and
+    buybacks are a page of their own with no GPU counts. Each has its own
+    switch, and neither switch moves the other page."""
+    ledger(env, "e1", 1200, ref="stripe:cs_1", when=NOW - timedelta(days=9))
+    assert call("GET", "/platform/revenue")[0] == 404
+    status, settings = call("PUT", "/platform/admin/report/settings", {"published": True}, key="gk_admin")
+    assert status == 200 and (settings["published"], settings["revenue_published"]) == (True, False)
+    assert call("GET", "/platform/revenue")[0] == 404  # publishing the GPUs publishes no money
+    status, gpus = call("GET", "/platform/report")
+    assert status == 200 and set(gpus) == {"generated_at", "netuid", "published", "gpus", "revenue_published"}
+    assert gpus["revenue_published"] is False
+    text = json.dumps(gpus).lower().replace("revenue_published", "")
+    assert not [w for w in ("usd", "revenue", "buyback", "gamma", "since", "period", "paid") if w in text]
+
+    call("PUT", "/platform/admin/report/settings", {"revenue_published": True}, key="gk_admin")
+    status, money = call("GET", "/platform/revenue")
+    assert status == 200 and call.last_headers.get("access-control-allow-origin") == "*"
+    assert set(money) == {"generated_at", "netuid", "published", "since", "period", "revenue", "buybacks",
+                          "contracts", "report_published"}
+    assert money["published"] is True and money["report_published"] is True
+    assert "gpus" not in money and money["revenue"]["total_usd"] == "12.00"
+    assert call("GET", "/platform/report")[1]["revenue_published"] is True
+    # Together the two give what the one build holds, and nothing else.
+    whole = report.build(env.sf)
+    assert gpus["gpus"] == whole["gpus"] and money["buybacks"] == whole["buybacks"]
+    assert {k: money[k] for k in ("since", "period", "contracts")} == {k: whole[k] for k in ("since", "period", "contracts")}
+
+    # Each switch takes down its own page only, at once.
+    call("PUT", "/platform/admin/report/settings", {"published": False}, key="gk_admin")
+    assert call("GET", "/platform/report")[0] == 404
+    status, money = call("GET", "/platform/revenue")
+    assert status == 200 and money["report_published"] is False and money["published"] is True
+    call("PUT", "/platform/admin/report/settings", {"published": True, "revenue_published": False}, key="gk_admin")
+    assert call("GET", "/platform/revenue")[0] == 404 and call("GET", "/platform/report")[0] == 200
+    assert call("PUT", "/platform/admin/report/settings", {"revenue_published": "yes"}, key="gk_admin")[0] == 400
+
+
+def test_settings_saved_when_the_two_were_one_page_keep_both_public(env):
+    """Settings stored before the pages were split have one switch. Read
+    back, the revenue page is as public as the report was; the first save
+    writes that down, and from then on the two switches are separate."""
+    with session_scope(env.sf) as s:
+        s.add(KeyValueStateORM(key=report.SETTINGS_KEY, value=json.dumps({"published": True, "period": "quarter"}),
+                               updated_at=NOW))
+    assert report.get_settings(env.sf)["revenue_published"] is True
+    assert report.public_report(env.sf) is not None and report.public_revenue(env.sf) is not None
+    report.update_settings(env.sf, {"period": "month"})  # an unrelated change moves neither page
+    assert (report.get_settings(env.sf)["published"], report.get_settings(env.sf)["revenue_published"]) == (True, True)
+    report.update_settings(env.sf, {"published": False})  # the report's switch only
+    assert report.public_report(env.sf) is None and report.public_revenue(env.sf) is not None
+    # And one stored unpublished stays unpublished on both.
+    with session_scope(env.sf) as s:
+        s.get(KeyValueStateORM, report.SETTINGS_KEY).value = json.dumps({"published": False})
+    report._forget_cache()
+    assert report.get_settings(env.sf)["revenue_published"] is False and report.public_revenue(env.sf) is None
+
+
 def test_public_report_cache_is_single_flight_and_never_outlives_a_change(env, monkeypatch):
     import threading
 
@@ -161,6 +220,13 @@ def test_public_report_cache_is_single_flight_and_never_outlives_a_change(env, m
     gate.set()
     t.join(10)
     assert out == [None] and report.public_report(env.sf) is None
+    # One build serves both pages.
+    monkeypatch.setattr(report, "build", real_build)
+    report.update_settings(env.sf, {"published": True, "revenue_published": True})
+    counted = []
+    monkeypatch.setattr(report, "build", lambda sf, **kw: (counted.append(1), real_build(sf, **kw))[1])
+    assert report.public_report(env.sf) and report.public_revenue(env.sf) and report.public_report(env.sf)
+    assert len(counted) == 1
 
 
 def test_staff_routes_need_an_admin_key(env):
@@ -643,19 +709,25 @@ def test_admin_report_has_everything_staff_need(env):
     assert body["farmers"][0]["farmer_id"] == farmer["farmer_id"]
     assert body["report"]["gpus"]["by_farmer"][0]["farmer"] == "Unassigned"
     assert body["report"]["gpus"]["detail"] == "exact" and body["contracts"] == []
-    # The preview is what the public would get: bands, no names, no days, completed periods only.
-    assert "days" not in body["preview"]["revenue"] and "days" in body["report"]["revenue"]
-    assert body["preview"]["gpus"]["detail"] == "bands" and "by_farmer" not in body["preview"]["gpus"]
-    assert "settle_now_usd" in body["report"]["buybacks"] and "settle_now_usd" not in body["preview"]["buybacks"]
-    assert body["preview"]["contracts"] == [] and "contracts" not in body["report"]
+    # The previews are what each public page would give: the GPUs in bands with no names and no
+    # money; the money with no GPUs, no days, completed periods only.
+    preview, money = body["preview"], body["revenue_preview"]
+    assert set(preview) == {"generated_at", "netuid", "published", "gpus", "revenue_published"}
+    assert preview["gpus"]["detail"] == "bands" and "by_farmer" not in preview["gpus"]
+    assert "gpus" not in money and "days" not in money["revenue"] and "days" in body["report"]["revenue"]
+    assert "settle_now_usd" in body["report"]["buybacks"] and "settle_now_usd" not in money["buybacks"]
+    assert money["contracts"] == [] and "contracts" not in body["report"]
+    assert (preview["published"], money["published"]) == (False, False)
+    assert body["settings"]["revenue_published"] is False
     assert (body["settings"]["public_through"], body["settings"]["show_contracts"]) == ("week", True)
     # The public spec lists the report and none of the staff routes.
     app.openapi_schema = None
     paths = app.openapi()["paths"]
     app.openapi_schema = None
-    assert "/platform/report" in paths and paths["/platform/report"]["get"]["security"] == []
-    # The public description gives the figures and says nothing of how they relate to exact counts.
-    assert not [w for w in ("rounded", "exact", "band") if w in json.dumps(paths["/platform/report"]).lower()]
+    for path in ("/platform/report", "/platform/revenue"):
+        assert path in paths and paths[path]["get"]["security"] == []
+        # The public description gives the figures and says nothing of how they relate to exact counts.
+        assert not [w for w in ("rounded", "exact", "band", "limit") if w in json.dumps(paths[path]).lower()]
     assert not [p for p in paths if p.startswith("/platform/admin/")]
 
 
@@ -795,9 +867,9 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     # nothing are left out or marked.
     assert public["contracts"] == [
         {"label": "Contract A", "term_months": None, "starts_on": "2026-11-01", "ends_on": None, "status": "active",
-         "gpu_label": "RTX 5090", "gpus": None, "received_usd": "14600.00"},
+         "gpu_label": "RTX 5090", "received_usd": "14600.00"},
         {"label": "Contract B", "term_months": None, "starts_on": "2026-11-10", "ends_on": None, "status": "active",
-         "gpu_label": "H100", "gpus": None, "received_usd": "0.00"},
+         "gpu_label": "H100", "received_usd": "0.00"},
     ]
     # Once it has ended, a contract that brought in money stays listed, as ended, under the same label.
     report.update_contract(env.sf, cid, {"ends_on": "2026-11-20"})
@@ -809,9 +881,11 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     assert '"contract_usd": "14600.00"' in later
     for private in ("Lab One", "wire 881", "bare metal", "monthly", "value_usd", "contract_id", "farmer_id"):
         assert private not in later, private
-    # With exact GPU detail the counts are exact; with the list switched off there is no list at all.
+    # Even with exact GPU detail a contract never shows a count beside its money; with the list
+    # switched off there is no list at all.
     report.update_settings(env.sf, {"gpu_detail": "exact"})
-    assert [c["gpus"] for c in report.build(env.sf, now=NOW)["contracts"]] == [40, 10]
+    assert all("gpus" not in c for c in report.build(env.sf, now=NOW)["contracts"])
+    assert report.build(env.sf, now=NOW)["gpus"]["contract_gpus"] == 50  # the count is on the GPU page
     report.update_settings(env.sf, {"gpu_detail": "bands", "show_contracts": False})
     hidden = report.build(env.sf, now=NOW)
     assert "contracts" not in hidden and hidden["revenue"]["contracts_usd"] == "14600.00"

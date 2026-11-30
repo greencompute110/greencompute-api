@@ -22,7 +22,17 @@ shown the way the subnet's owner wants it shown.
    GammaSpent at our service hotkey.
 4. Farmers are paid in USD on their contract's terms, per monthly statement.
 
-Nothing is public until staff publish it (settings.published).
+There are two public pages, each with a switch of its own, and nothing is
+public until staff turn that switch on:
+- the network report (settings.published; GET /platform/report): the GPUs
+  and who supplies them, and no money at all;
+- revenue and buybacks (settings.revenue_published; GET /platform/revenue):
+  the money, and no GPU counts.
+They are kept apart on purpose (the owner's call): GPU numbers are there to
+show the network has the GPUs people want, not to be read beside revenue.
+Neither switch moves the other page. Settings saved when the two were one
+page have one switch: read back, revenue is as public as the report was,
+and the first save writes that down.
 
 How much the public report says about GPUs (the owner's call: enough to
 show the network has the GPUs people want, not a figure to divide revenue
@@ -55,7 +65,8 @@ Anyone may see the revenue once the report is published, in US dollars:
 the total and its two flows (split by what it was paid in only when
 settings.show_currencies is on), and the contracts (settings.show_contracts)
 under labels ("Contract A") with their term, GPU type and what was
-received, never a customer's name or what the contract is worth.
+received, never a customer's name, a GPU count or what the contract is
+worth.
 
 What the public report holds back, so that nobody polling it can read a
 payment the moment it lands or how many GPUs are rented right now:
@@ -114,7 +125,12 @@ log = logging.getLogger(__name__)
 
 SETTINGS_KEY = "report:settings"
 DEFAULT_SETTINGS = {
+    # The network report (GPUs) is public.
     "published": False,
+    # Revenue and buybacks are public: a page and a switch of their own.
+    # None only in settings saved before the pages were split, where it
+    # reads as `published` did; every save writes a true or false.
+    "revenue_published": None,
     "since": "2026-11-01",
     "revenue_basis": "paid",
     # What money is reported by, and when a buyback falls due: after each
@@ -216,7 +232,10 @@ def get_settings(session_factory) -> dict:
                 stored = json.loads(row.value)
             except ValueError:
                 stored = {}
-    return {**DEFAULT_SETTINGS, **{k: v for k, v in stored.items() if k in DEFAULT_SETTINGS}}
+    settings = {**DEFAULT_SETTINGS, **{k: v for k, v in stored.items() if k in DEFAULT_SETTINGS}}
+    if not isinstance(settings["revenue_published"], bool):
+        settings["revenue_published"] = bool(settings["published"])
+    return settings
 
 
 def update_settings(session_factory, changes: dict) -> dict:
@@ -224,8 +243,8 @@ def update_settings(session_factory, changes: dict) -> dict:
     for key, value in (changes or {}).items():
         if key not in DEFAULT_SETTINGS:
             raise ReportError(f"unknown setting {key!r}; choose from {sorted(DEFAULT_SETTINGS)}")
-        if key in ("published", "show_farmer_payments", "show_providers", "show_gpu_hours", "show_contracts",
-                   "show_currencies"):
+        if key in ("published", "revenue_published", "show_farmer_payments", "show_providers", "show_gpu_hours",
+                   "show_contracts", "show_currencies"):
             if not isinstance(value, bool):
                 raise ReportError(f"{key} must be true or false")
         elif key == "period":
@@ -843,15 +862,15 @@ def contract_capacity(session_factory, today: date) -> list[dict]:
 def public_contracts(session_factory, settings: dict, *, through: date | None, today: date) -> list[dict]:
     """The contracts as anyone may see them: a label ("Contract A", by the
     order they were entered, so it never changes), the term, whether it is
-    running, the GPU type (with its count only when settings.gpu_detail is
-    "exact") and what was received from the report's start through
-    `through`. Never the customer's name, the notes or what the contract is
-    worth. A contract shows once it has started on or before `through`, and
-    while it is running or has brought in money in that time."""
+    running, the GPU type and what was received from the report's start
+    through `through`. Never the customer's name, the notes, what the
+    contract is worth, or how many GPUs it has: the revenue page gives no
+    GPU count next to money, whatever settings.gpu_detail is. A contract
+    shows once it has started on or before `through`, and while it is
+    running or has brought in money in that time."""
     if through is None:
         return []
     since = _since(settings).date()
-    bands = settings["gpu_detail"] == "bands"
     with session_scope(session_factory) as session:
         rows = session.scalars(select(ContractORM).order_by(ContractORM.created_at, ContractORM.contract_id)).all()
         received = {cid: int(cents or 0) for cid, cents in session.execute(
@@ -864,18 +883,15 @@ def public_contracts(session_factory, settings: dict, *, through: date | None, t
             running = _contract_active(row, today)
             if row.starts_on > through or not (running or got):
                 continue
-            count = int(row.gpu_count or 0) if row.gpu_model else 0
             out.append({
                 "label": f"Contract {_letters(index)}",
                 "term_months": _term_months(row.starts_on, row.ends_on),
                 "starts_on": row.starts_on.isoformat(),
                 "ends_on": row.ends_on.isoformat() if row.ends_on else None,
                 "status": "active" if running else "ended",
+                # The type and never a number, so nobody is handed GPUs and
+                # money side by side to divide.
                 "gpu_label": _gpu(row.gpu_model)[1] if row.gpu_model else "",
-                # A count only when staff chose exact GPU counts: with bands
-                # (the default) a contract shows its GPU type and no number,
-                # so nobody is handed GPUs and money side by side to divide.
-                "gpus": count if count and not bands else None,
                 "received_usd": _usd(got),
             })
     return out
@@ -1425,9 +1441,11 @@ def _farmer_payments(session_factory, since: datetime, before: date | None = Non
 
 
 def build(session_factory, *, admin: bool = False, now: datetime | None = None) -> dict:
-    """The report. `admin`: for staff, with exact GPU counts, farmers' names
-    and ids, the period in progress and single days; otherwise what the
-    public gets."""
+    """The report, GPUs and money together. `admin`: for staff, with exact
+    GPU counts, farmers' names and ids, the period in progress and single
+    days; otherwise everything the public may see, which the two public
+    pages each take their part of (capacity_part, revenue_part): they never
+    get it whole."""
     now = now or _now()
     settings = get_settings(session_factory)
     farmers = {f["farmer_id"]: f for f in list_farmers(session_factory)}
@@ -1494,12 +1512,62 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
     return out
 
 
+CAPACITY_KEYS = ("generated_at", "netuid", "gpus")
+REVENUE_KEYS = ("generated_at", "netuid", "since", "period", "revenue", "buybacks", "contracts", "farmer_payments")
+
+
+def capacity_part(public: dict, settings: dict) -> dict:
+    """The network report page, from the public build: the GPUs and who
+    supplies them, and nothing about money. `revenue_published` says whether
+    the revenue page is public too, for a link to it."""
+    return {**{k: public[k] for k in CAPACITY_KEYS}, "published": bool(settings["published"]),
+            "revenue_published": bool(settings["revenue_published"])}
+
+
+def revenue_part(public: dict, settings: dict) -> dict:
+    """The revenue and buybacks page, from the public build: the money, and
+    no GPU counts. `report_published` says whether the network report is
+    public too, for a link to it."""
+    return {**{k: public[k] for k in REVENUE_KEYS if k in public}, "published": bool(settings["revenue_published"]),
+            "report_published": bool(settings["published"])}
+
+
+def _public(session_factory, switch: str, part) -> dict | None:
+    """One public page: None until its switch is on, else its part of the
+    public build. The switch is read on every request, so unpublishing takes
+    the page down at once; and an answer is only given if nothing changed
+    while it was being put together, so a build that was under way when a
+    page was unpublished is never served."""
+    while True:
+        with _cache_lock:
+            generation = _cache["generation"]
+        settings = get_settings(session_factory)
+        if not settings[switch]:
+            return None
+        value = _public_build(session_factory)
+        with _cache_lock:
+            unchanged = _cache["generation"] == generation
+        if value is not None and unchanged:
+            return part(value, settings)
+
+
 def public_report(session_factory) -> dict | None:
-    """The published report, at most a minute old; None until published.
-    Whether it is published is asked on every request, so unpublishing takes
-    it down at once; one request builds while the others wait for it."""
-    if not get_settings(session_factory)["published"]:
-        return None
+    """The published network report (GPUs only), at most a minute old; None
+    until it is published (settings.published)."""
+    return _public(session_factory, "published", capacity_part)
+
+
+def public_revenue(session_factory) -> dict | None:
+    """The published revenue and buybacks, at most a minute old; None until
+    that page is published (settings.revenue_published)."""
+    return _public(session_factory, "revenue_published", revenue_part)
+
+
+def _public_build(session_factory) -> dict | None:
+    """What the public may see, both pages' worth, at most a minute old: one
+    build serves both pages, and one request builds while the others wait
+    for it. None when a setting, a farmer or a machine changed while it was
+    being built: the caller starts again."""
 
     def cached():
         if _cache["value"] is not None and time.monotonic() - _cache["at"] < CACHE_SECONDS:
@@ -1521,5 +1589,4 @@ def public_report(session_factory) -> dict | None:
             if _cache["generation"] == generation:  # nothing changed while it was built
                 _cache["at"], _cache["value"] = time.monotonic(), value
                 return value
-    # A setting, a farmer or a machine changed meanwhile: answer from now.
-    return public_report(session_factory)
+    return None

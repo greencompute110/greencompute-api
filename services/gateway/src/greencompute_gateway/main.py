@@ -234,7 +234,7 @@ app.add_middleware(_RequestContext)
 app.include_router(router)
 app.include_router(mcp_router)  # POST /mcp: the API as an MCP server
 app.include_router(gamma_router)  # /gamma/*: paying with gamma (Subnet services standard)
-app.include_router(report_router)  # /platform/report: GPUs, revenue and buybacks, once published
+app.include_router(report_router)  # /platform/report (GPUs) and /platform/revenue (revenue, buybacks), once published
 install_error_handlers(app)
 
 

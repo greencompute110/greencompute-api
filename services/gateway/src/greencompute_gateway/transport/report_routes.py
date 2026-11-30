@@ -1,14 +1,15 @@
 """The network report (application/network_report.py) over HTTP.
 
-Public:
-- GET /platform/report: the published report (the network's GPUs, revenue
-  per period by stream, buybacks). 404 until staff publish it. CORS *.
+Public, two pages kept apart, each 404 until staff publish it. CORS *.
+- GET /platform/report: the network report (the network's GPUs and who
+  supplies them; no money).
+- GET /platform/revenue: revenue per period and buybacks (no GPU counts).
 
 Staff (admin key), kept out of the public spec:
 - GET  /platform/admin/report: the report with exact counts, farmers' names
-  and the period in progress, a preview of what the public gets, every
-  machine, the farmers, the contracts, staff debits and the settings,
-  published or not.
+  and the period in progress, a preview of what each public page gets,
+  every machine, the farmers, the contracts, staff debits and the
+  settings, published or not.
 - POST /platform/admin/contracts, PATCH /platform/admin/contracts/{id}
 - POST /platform/admin/contracts/{id}/payments,
   PATCH and DELETE /platform/admin/contract-payments/{id}
@@ -55,21 +56,37 @@ def _found(value, what: str):
     return value
 
 
-@router.get("/platform/report", tags=["report"], summary="Network report: GPUs, revenue and buybacks")
+_PUBLIC_HEADERS = {"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=60"}
+
+
+@router.get("/platform/report", tags=["report"], summary="Network report: the network's GPUs")
 def network_report() -> JSONResponse:
-    """Subnet 110's public figures: the GPUs the network has, by type and by
-    provider (under anonymous labels), and revenue in US dollars per period
-    (`period`: quarter by default) in two flows: the normal flow through
-    the website (`normal_usd`), and contracts agreed directly
-    (`contracts`: label, term, GPU type and what was received; never a
-    name). Money figures run through `revenue.through` (the end of the
-    last completed week unless `revenue.public_through` says otherwise).
-    Then how much has been bought back as SN110 alpha and burned, with the
-    on-chain total to check it against. Refreshed every minute."""
+    """Subnet 110's GPUs: what the network has, on demand and under
+    contract, by type and by provider (under anonymous labels, with each
+    one's share of capacity). Revenue and buybacks are a report of their
+    own: `GET /platform/revenue`. Refreshed every minute."""
     value = report.public_report(_sf())
     if value is None:
         raise coded(404, "not_found", "the network report isn't published yet")
-    return JSONResponse(value, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=60"})
+    return JSONResponse(value, headers=_PUBLIC_HEADERS)
+
+
+@router.get("/platform/revenue", tags=["report"], summary="Revenue and buybacks")
+def revenue_and_buybacks() -> JSONResponse:
+    """Subnet 110's revenue in US dollars per period (`period`: quarter by
+    default) in two flows: the normal flow through the website
+    (`normal_usd`), and contracts agreed directly (`contracts`: label,
+    term and what was received; never a name). Figures run through
+    `revenue.through` (the end of the last completed week unless
+    `revenue.public_through` says otherwise). Then the treasury buyback:
+    how much of that revenue has been bought back as SN110 alpha and
+    burned, what falls due next, and the on-chain total to check it
+    against. The network's GPUs are a report of their own:
+    `GET /platform/report`. Refreshed every minute."""
+    value = report.public_revenue(_sf())
+    if value is None:
+        raise coded(404, "not_found", "revenue and buybacks aren't published yet")
+    return JSONResponse(value, headers=_PUBLIC_HEADERS)
 
 
 @router.get("/platform/admin/report", include_in_schema=False)
@@ -79,10 +96,14 @@ def admin_report(
 ) -> dict:
     _admin(authorization, x_api_key)
     sf = _sf()
+    settings = report.get_settings(sf)
+    public = report.build(sf)
     return {
-        "settings": report.get_settings(sf),
+        "settings": settings,
         "report": report.build(sf, admin=True),   # up to now, with names
-        "preview": report.build(sf),              # exactly what /platform/report gives once published
+        # Exactly what each public page gives once published.
+        "preview": report.capacity_part(public, settings),           # GET /platform/report
+        "revenue_preview": report.revenue_part(public, settings),    # GET /platform/revenue
         "machines": report.machines(sf),
         "farmers": report.list_farmers(sf),
         "contracts": report.list_contracts(sf),
