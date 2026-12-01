@@ -277,3 +277,96 @@ def test_a_send_can_be_limited_to_so_many_accounts_a_run(env, monkeypatch):
     assert len({e["to"] for e in posted}) == total  # nobody twice
     for bad in (0, -1, "ten", True, 1.5):
         assert call("POST", "/platform/admin/notice/email", {"send": True, "limit": bad}, key="gk_admin")[0] == 400, bad
+
+
+def test_what_is_left_goes_out_in_daily_batches(env, monkeypatch):
+    """So many accounts a day, a day apart, until everyone has it: a send
+    never takes the mail service's whole daily quota. The batches stop when
+    the notice is switched off."""
+    import time
+
+    from datetime import UTC, datetime, timedelta
+
+    from greencompute_persistence import session_scope
+    from greencompute_persistence.orm import UserORM
+
+    with session_scope(env.sf) as s:
+        for i in range(12):
+            s.add(UserORM(user_id=f"d{i:02d}", username=f"d{i:02d}", email=f"d{i:02d}@mail.example.io",
+                          display_name=f"D{i}", profile_metadata={}, balance_credits=0,
+                          created_at=datetime(2026, 12, 1, 0, i, tzinfo=UTC)))
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    posted = []
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or ("sent", None))
+    call("PUT", "/platform/admin/notice", {"enabled": True}, key="gk_admin")
+    total = len(site_notice.recipients(env.sf))
+
+    def wait():
+        for _ in range(300):
+            last = site_notice.email_status(env.sf)["last"]
+            if last and last["finished_at"] and not site_notice._running.locked():
+                return last
+            time.sleep(0.01)
+        raise AssertionError("the send did not stop")
+
+    # No send yet: there is nothing to carry on.
+    assert call("POST", "/platform/admin/notice/email", {"daily": 5}, key="gk_admin")[0] == 400
+    # A first send by hand reaches four accounts.
+    call("POST", "/platform/admin/notice/email", {"send": True, "limit": 4}, key="gk_admin")
+    first = wait()
+    finished = datetime.fromisoformat(first["finished_at"])
+    status, body = call("POST", "/platform/admin/notice/email", {"daily": 5}, key="gk_admin")
+    assert status == 200 and body["last"]["daily_limit"] == 5
+    due = datetime.fromisoformat(body["last"]["next_batch_at"])
+    assert due - finished == timedelta(hours=24)  # a day after the last send, never the same day
+
+    # Not due yet: nothing goes out.
+    assert site_notice.run_due_batch(env.sf, now=due - timedelta(minutes=1)) is False and len(posted) == 4
+    # Due: five more, and the next batch is a day later.
+    assert site_notice.run_due_batch(env.sf, now=due) is True
+    last = wait()
+    assert (last["sent"], len(posted)) == (9, 9) and last["next_batch_at"] is not None
+    # The following days: until everyone has it, then the batches end by themselves.
+    days = 0
+    while site_notice.email_status(env.sf)["last"]["next_batch_at"]:
+        due = datetime.fromisoformat(site_notice.email_status(env.sf)["last"]["next_batch_at"])
+        assert site_notice.run_due_batch(env.sf, now=due) is True
+        wait()
+        days += 1
+        assert days < 10
+    last = site_notice.email_status(env.sf)["last"]
+    assert (last["sent"], last["failed"], len(posted)) == (total, 0, total)
+    assert len({e["to"] for e in posted}) == total  # nobody twice
+    assert site_notice.run_due_batch(env.sf, now=datetime.now(UTC) + timedelta(days=30)) is False
+
+    # A bad number is refused; null stops the batches.
+    for bad in (0, -3, "many", True, 2.5):
+        assert call("POST", "/platform/admin/notice/email", {"daily": bad}, key="gk_admin")[0] == 400, bad
+    assert call("POST", "/platform/admin/notice/email", {"daily": None}, key="gk_admin")[1]["last"]["daily_limit"] is None
+
+
+def test_daily_batches_stop_when_the_notice_comes_down(env, monkeypatch):
+    import time
+
+    from datetime import UTC, datetime, timedelta
+
+    _users(env.sf)
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    posted = []
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or ("sent", None))
+    call("PUT", "/platform/admin/notice", {"enabled": True}, key="gk_admin")
+    call("POST", "/platform/admin/notice/email", {"send": True, "limit": 1}, key="gk_admin")
+    for _ in range(300):
+        last = site_notice.email_status(env.sf)["last"]
+        if last["finished_at"] and not site_notice._running.locked():
+            break
+        time.sleep(0.01)
+    call("POST", "/platform/admin/notice/email", {"daily": 1}, key="gk_admin")
+    later = datetime.now(UTC) + timedelta(days=2)
+    # The notice is switched off: the batch that was due does not go, and none is planned any more.
+    call("PUT", "/platform/admin/notice", {"enabled": False}, key="gk_admin")
+    assert site_notice.run_due_batch(env.sf, now=later) is False and len(posted) == 1
+    last = site_notice.email_status(env.sf)["last"]
+    assert last["daily_limit"] is None and last["next_batch_at"] is None

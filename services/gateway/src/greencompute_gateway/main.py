@@ -69,6 +69,7 @@ async def lifespan(app: FastAPI):
         deposit_watcher_loop,
     )
     from greencompute_gateway.infrastructure.gamma_watcher import gamma_watcher_loop
+    from greencompute_gateway.application.site_notice import email_batches_loop
 
     # More threads for the sync routes (AnyIO's default is 40); /v1
     # completions have their own (transport/v1_capacity).
@@ -86,6 +87,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(stopped_alert_loop(), name="stopped-emails"),
         asyncio.create_task(sanctions_refresh_loop(), name="sanctions-lists"),
         asyncio.create_task(tls_watch_loop(), name="tls-watch"),
+        asyncio.create_task(email_batches_loop(), name="notice-email-batches"),
     ]
     try:
         yield

@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -109,6 +109,11 @@ SAME_TEXT_WAIT_DAYS = 7
 # taking our emails (a sending quota): the send pauses there, and what is
 # left goes out when it is started again.
 FAILURES_IN_A_ROW_BEFORE_PAUSE = 5
+# Daily batches: so many accounts a day until everyone has the email, so a
+# send never takes the mail service's whole daily quota from the emails
+# customers need (password resets, payment and low-credit notices).
+HOURS_BETWEEN_BATCHES = 24
+BATCH_CHECK_SECONDS = 300
 # Addresses nobody reads: our own test accounts.
 _NOT_REAL = re.compile(r"@(?:.*\.)?(?:example\.(?:com|org|net)|test\.com|localhost)$|\.(?:invalid|test|example|local)$")
 _running = threading.Lock()
@@ -311,8 +316,12 @@ def _run_email(session_factory, state: dict, people: list[dict], this_run: list[
                 _save_state(session_factory, state)
             time.sleep(SECONDS_BETWEEN_EMAILS)
         # `failed` is who is still without it, whatever the reason.
+        finished = datetime.now(UTC)
         state.update(sent=len(done), failed=len(people) - len(done), sent_ids=sorted(done), paused=paused,
-                     finished_at=datetime.now(UTC).isoformat(timespec="seconds"))
+                     finished_at=finished.isoformat(timespec="seconds"))
+        # Daily batches: the next one a day from now, while anyone is left.
+        state["next_batch_at"] = ((finished + timedelta(hours=HOURS_BETWEEN_BATCHES)).isoformat(timespec="seconds")
+                                  if state.get("daily_limit") and len(done) < len(people) else None)
         _save_state(session_factory, state)
         log.warning("site notice email: campaign %s %s, %d of %d sent", state["campaign_id"],
                     f"paused ({paused})" if paused else "finished", len(done), len(people))
@@ -320,3 +329,75 @@ def _run_email(session_factory, state: dict, people: list[dict], this_run: list[
         log.exception("site notice email: campaign %s stopped", state.get("campaign_id"))
     finally:
         _running.release()
+
+
+# --- daily batches ---------------------------------------------------------------------
+
+
+def set_daily(session_factory, limit: int | None, *, now: datetime | None = None) -> dict:
+    """Send what is left of the current campaign in daily batches of
+    `limit` accounts (None stops the batches; what is left then waits for a
+    send by hand). The first batch goes a day after the last send finished,
+    so the two never share one day's quota; then one every 24 hours until
+    everyone has it. Batches stop by themselves when the notice is switched
+    off or its text changes."""
+    now = now or datetime.now(UTC)
+    state = _state(session_factory)
+    if not state or state.get("text") != get(session_factory)["text"]:
+        raise NoticeError("there is no send of the current text to carry on; start one first")
+    if limit is None:
+        state.update(daily_limit=None, next_batch_at=None)
+    else:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 10_000:
+            raise NoticeError("daily must be a whole number of accounts a day, 1 or more")
+        last = datetime.fromisoformat(state["finished_at"]) if state.get("finished_at") else now
+        first = max(now, last + timedelta(hours=HOURS_BETWEEN_BATCHES))
+        state.update(daily_limit=limit, next_batch_at=first.isoformat(timespec="seconds"))
+    _save_state(session_factory, state)
+    return email_status(session_factory)
+
+
+def run_due_batch(session_factory, *, now: datetime | None = None) -> bool:
+    """Start the next daily batch if one is due. True when it started. Never
+    raises: this runs from the gateway's background loop."""
+    try:
+        now = now or datetime.now(UTC)
+        state = _state(session_factory)
+        limit, due = state.get("daily_limit"), state.get("next_batch_at")
+        if not limit or not due or now < datetime.fromisoformat(due):
+            return False
+        notice = get(session_factory)
+        if not notice["enabled"] or notice["text"] != state.get("text"):
+            # The notice came down, or says something else now: nothing more goes out.
+            state.update(daily_limit=None, next_batch_at=None)
+            _save_state(session_factory, state)
+            log.warning("site notice email: daily batches stopped (the notice is off or its text changed)")
+            return False
+        sent = set(state.get("sent_ids") or [])
+        if not [p for p in recipients(session_factory) if p["user_id"] not in sent]:
+            state.update(daily_limit=None, next_batch_at=None)
+            _save_state(session_factory, state)
+            return False
+        start_email(session_factory, by="daily batch", limit=int(limit))
+        return True
+    except NoticeError as exc:
+        log.warning("site notice email: daily batch not started (%s)", exc)
+        return False
+    except Exception:
+        log.exception("site notice email: daily batch failed to start")
+        return False
+
+
+async def email_batches_loop() -> None:
+    """Background task (gateway lifespan): every few minutes, start the
+    daily batch when it is due."""
+    import asyncio
+
+    from greencompute_gateway.transport import security
+
+    while True:
+        await asyncio.sleep(BATCH_CHECK_SECONDS)
+        try:
+            await asyncio.to_thread(run_due_batch, security.credential_store.session_factory)
+        except Exception:  # noqa: BLE001 - never let the loop die
+            log.exception("site notice email: batch loop tick failed")

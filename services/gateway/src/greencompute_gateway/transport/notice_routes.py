@@ -8,7 +8,8 @@
   emailed to, and the last send. POST: {"test_to": "<an account's email>"}
   sends one test; {"send": true} emails every account once, carrying on
   with whoever a previous send didn't reach ({"limit": n} for at most n
-  accounts in this run; {"again": true} to repeat a text everyone has).
+  accounts in this run; {"again": true} to repeat a text everyone has);
+  {"daily": n} sends what is left n accounts a day ({"daily": null} stops).
 """
 from __future__ import annotations
 
@@ -84,6 +85,9 @@ def admin_notice_email(
     key = _admin(authorization, x_api_key)
     sf = _sf()
     try:
+        if "daily" in payload:
+            # {"daily": 50}: what is left goes out 50 accounts a day; {"daily": null} stops that.
+            return site_notice.set_daily(sf, payload["daily"])
         if payload.get("test_to"):
             return site_notice.send_test(sf, payload["test_to"])
         if payload.get("send") is True:
@@ -91,4 +95,4 @@ def admin_notice_email(
                                            limit=payload.get("limit"))
     except site_notice.NoticeError as exc:
         raise coded(400, "invalid_request", str(exc)) from exc
-    raise coded(400, "invalid_request", 'send {"test_to": "<email>"} or {"send": true}')
+    raise coded(400, "invalid_request", 'send {"test_to": "<email>"}, {"send": true} or {"daily": <accounts a day>}')
