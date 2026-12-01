@@ -105,6 +105,10 @@ EMAIL_KEY = "site:notice:email"
 EMAIL_SUBJECT = "Green Compute: capacity update"
 SECONDS_BETWEEN_EMAILS = 0.7
 SAME_TEXT_WAIT_DAYS = 7
+# This many accounts refused in a row means the mail service has stopped
+# taking our emails (a sending quota): the send pauses there, and what is
+# left goes out when it is started again.
+FAILURES_IN_A_ROW_BEFORE_PAUSE = 5
 # Addresses nobody reads: our own test accounts.
 _NOT_REAL = re.compile(r"@(?:.*\.)?(?:example\.(?:com|org|net)|test\.com|localhost)$|\.(?:invalid|test|example|local)$")
 _running = threading.Lock()
@@ -158,11 +162,12 @@ def email_status(session_factory) -> dict:
             "configured": bool((os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip())}
 
 
-def _post(event: dict) -> str | None:
-    """Ask the website to send one email. "sent" when it says it sent;
-    "duplicate" when it had already handled this event (an earlier try got
-    through); "failed" when it refused or the mail service did; None when
-    the website couldn't be reached."""
+def _post(event: dict) -> tuple[str | None, str | None]:
+    """Ask the website to send one email: (outcome, why). The outcome is
+    "sent" when it says it sent; "duplicate" when it had already handled
+    this event (an earlier try got through); "failed" when it refused or the
+    mail service did, with the service's own name for it when given (such
+    as "daily_quota_exceeded"); None when the website couldn't be reached."""
     from greencompute_gateway.infrastructure.notify_website import DEFAULT_NOTIFY_URL
 
     secret = (os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip()
@@ -174,13 +179,18 @@ def _post(event: dict) -> str | None:
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             answer = json.loads(response.read() or b"{}")
-            return "sent" if answer.get("sent") else "duplicate" if answer.get("duplicate") else "failed"
+            if answer.get("sent"):
+                return "sent", None
+            if answer.get("duplicate"):
+                return "duplicate", None
+            why = answer.get("reason") or (f"HTTP {answer['provider_status']}" if answer.get("provider_status") else None)
+            return "failed", str(why)[:80] if why else None
     except urllib.error.HTTPError as exc:
         log.warning("site notice email refused by the website: HTTP %s", exc.code)
-        return "failed" if exc.code < 500 else None
+        return ("failed", f"website HTTP {exc.code}") if exc.code < 500 else (None, f"website HTTP {exc.code}")
     except Exception as exc:  # noqa: BLE001 - unreachable, timeout, bad JSON
         log.warning("site notice email not sent: %s", type(exc).__name__)
-        return None
+        return None, "website unreachable"
 
 
 def send_test(session_factory, to: str) -> dict:
@@ -192,17 +202,21 @@ def send_test(session_factory, to: str) -> dict:
         raise NoticeError("a test goes to the email address of an existing account")
     if not email_status(session_factory)["configured"]:
         raise NoticeError("email isn't configured on this server")
-    sent = _post({"type": "site_notice", "event_id": f"site_notice:test:{uuid4().hex}", "to": match["email"],
-                  "name": match["name"], "subject": EMAIL_SUBJECT, "text": get(session_factory)["text"]})
-    return {"sent": sent == "sent"}
+    outcome, why = _post({"type": "site_notice", "event_id": f"site_notice:test:{uuid4().hex}",
+                          "to": match["email"], "name": match["name"], "subject": EMAIL_SUBJECT,
+                          "text": get(session_factory)["text"]})
+    return {"sent": outcome == "sent", "reason": why}
 
 
 def start_email(session_factory, *, by: str | None = None, again: bool = False) -> dict:
     """Send the notice's text to every account, once. Returns the campaign;
     the sending runs in the background (`email_status` shows its progress).
-    Refused while one is running, and for the same text within a week unless
-    `again`. An unfinished campaign with the same text is carried on, not
-    started over, so nobody is written to twice."""
+
+    A campaign with the same text that didn't reach everyone (it paused on
+    the mail service's quota, the gateway restarted, or some sends failed)
+    is carried on: only the accounts not written to yet get it, so nobody
+    gets it twice. Refused while one is running, and, once a text has
+    reached everyone, for that text again within a week unless `again`."""
     text = get(session_factory)["text"]
     if not email_status(session_factory)["configured"]:
         raise NoticeError("email isn't configured on this server")
@@ -210,17 +224,25 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False) 
         raise NoticeError("an email send is already running")
     try:
         state = _state(session_factory)
-        unfinished = bool(state) and not state.get("finished_at") and state.get("text") == text
-        if state and state.get("finished_at") and state.get("text") == text and not again:
-            finished = datetime.fromisoformat(state["finished_at"])
+        people = recipients(session_factory)
+        same = bool(state) and state.get("text") == text
+        left = [p for p in people if p["user_id"] not in set(state.get("sent_ids") or [])] if same else people
+        if same and left and not again:
+            # Carry on: a new round, so its event ids are fresh (the website
+            # refuses an id it has seen, even one whose email failed).
+            state.update(round=int(state.get("round") or 1) + 1, finished_at=None, paused=None)
+        elif same and not again:
+            finished = datetime.fromisoformat(state["finished_at"]) if state.get("finished_at") else datetime.now(UTC)
             if (datetime.now(UTC) - finished).days < SAME_TEXT_WAIT_DAYS:
                 raise NoticeError(f"this text was already emailed on {finished.date().isoformat()}; "
                                   "send it again only on purpose (again: true)")
-        if not unfinished:
+            state = {}
+        else:
+            state = {}
+        if not state:
             state = {"campaign_id": uuid4().hex[:12], "text": text, "subject": EMAIL_SUBJECT, "by": by,
                      "started_at": datetime.now(UTC).isoformat(timespec="seconds"), "finished_at": None,
-                     "total": 0, "sent": 0, "failed": 0, "sent_ids": []}
-        people = recipients(session_factory)
+                     "round": 1, "paused": None, "total": 0, "sent": 0, "failed": 0, "sent_ids": []}
         state["total"] = len(people)
         _save_state(session_factory, state)
     except Exception:
@@ -231,46 +253,59 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False) 
     return {k: v for k, v in state.items() if k != "sent_ids"}
 
 
-def _deliver(state: dict, person: dict) -> bool:
-    """One account's email, with a second try. A try the website never
-    answered is repeated under the same event id, so if the first did get
-    through the second is refused as a duplicate and nothing is sent twice.
-    A try the mail service failed is repeated under a new id, after a pause
-    (the first id is used up, and nothing went out under it)."""
-    event = {"type": "site_notice", "event_id": f"site_notice:{state['campaign_id']}:{person['user_id']}",
-             "to": person["email"], "name": person["name"], "subject": state["subject"], "text": state["text"]}
-    result = _post(event)
-    if result is None:
+def _deliver(state: dict, person: dict) -> tuple[bool, str | None]:
+    """One account's email, with a second try: (delivered, why not). A try
+    the website never answered is repeated under the same event id, so if
+    the first did get through the second is refused as a duplicate and
+    nothing is sent twice. A try the mail service failed is repeated under a
+    new id, after a pause (the first id is used up, and nothing went out
+    under it)."""
+    round_no = int(state.get("round") or 1)
+    event_id = f"site_notice:{state['campaign_id']}:{person['user_id']}" + (f":r{round_no}" if round_no > 1 else "")
+    event = {"type": "site_notice", "event_id": event_id, "to": person["email"], "name": person["name"],
+             "subject": state["subject"], "text": state["text"]}
+    outcome, why = _post(event)
+    if outcome is None:
         time.sleep(3)
-        result = _post(event)
-    elif result == "failed":
+        outcome, why = _post(event)
+    elif outcome == "failed":
         time.sleep(2)
-        result = _post({**event, "event_id": event["event_id"] + ":2"})
-    return result in ("sent", "duplicate")
+        outcome, why = _post({**event, "event_id": event_id + ":2"})
+    return outcome in ("sent", "duplicate"), why
 
 
 def _run_email(session_factory, state: dict, people: list[dict]) -> None:
     """The sending itself. Progress is saved every ten, so a restart of the
     gateway loses at most those; the website refuses a repeated event id for
-    a day, which covers them."""
+    a day, which covers them. When the mail service refuses several accounts
+    in a row it has stopped taking our emails: the send pauses there
+    (`paused` says why) and the rest go out when it is started again."""
     try:
         done = set(state.get("sent_ids") or [])
-        failed = 0
+        failed, in_a_row, paused = 0, 0, None
         for index, person in enumerate(people):
             if person["user_id"] in done:
                 continue
-            if _deliver(state, person):
+            delivered, why = _deliver(state, person)
+            if delivered:
                 done.add(person["user_id"])
+                in_a_row = 0
             else:
                 failed += 1
+                in_a_row += 1
+                if in_a_row >= FAILURES_IN_A_ROW_BEFORE_PAUSE:
+                    paused = why or "the mail service refused"
+                    break
             if index % 10 == 9:
                 state.update(sent=len(done), failed=failed, sent_ids=sorted(done))
                 _save_state(session_factory, state)
             time.sleep(SECONDS_BETWEEN_EMAILS)
-        state.update(sent=len(done), failed=failed, sent_ids=sorted(done),
+        # `failed` is who is still without it, whatever the reason.
+        state.update(sent=len(done), failed=len(people) - len(done), sent_ids=sorted(done), paused=paused,
                      finished_at=datetime.now(UTC).isoformat(timespec="seconds"))
         _save_state(session_factory, state)
-        log.info("site notice email: campaign %s finished, %d sent, %d failed", state["campaign_id"], len(done), failed)
+        log.warning("site notice email: campaign %s %s, %d of %d sent", state["campaign_id"],
+                    f"paused ({paused})" if paused else "finished", len(done), len(people))
     except Exception:
         log.exception("site notice email: campaign %s stopped", state.get("campaign_id"))
     finally:

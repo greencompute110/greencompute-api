@@ -85,7 +85,7 @@ def test_the_notice_is_emailed_once_to_every_real_account(env, monkeypatch):
     monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
     monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
     posted = []
-    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or "sent")
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or ("sent", None))
 
     status, body = call("GET", "/platform/admin/notice/email", key="gk_admin")
     assert status == 200 and body["recipients"] == total and body["last"] is None and body["configured"] is True
@@ -93,7 +93,7 @@ def test_the_notice_is_emailed_once_to_every_real_account(env, monkeypatch):
     # A test goes only to an account's own address.
     assert call("POST", "/platform/admin/notice/email", {"test_to": "stranger@nowhere.io"}, key="gk_admin")[0] == 400
     status, body = call("POST", "/platform/admin/notice/email", {"test_to": "ann@example.io"}, key="gk_admin")
-    assert status == 200 and body == {"sent": True}
+    assert status == 200 and body == {"sent": True, "reason": None}
     assert posted[-1]["to"] == "Ann@Example.io" and posted[-1]["type"] == "site_notice"
     assert posted[-1]["text"] == site_notice.DEFAULT_TEXT and posted[-1]["subject"] == site_notice.EMAIL_SUBJECT
     posted.clear()
@@ -143,7 +143,7 @@ def test_a_send_that_stopped_part_way_is_carried_on_not_started_over(env, monkey
     # event id), counted as failed, and the rest still go.
     monkeypatch.setattr(site_notice.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or (
-        "failed" if event["to"] == people[-1]["email"] else "sent"))
+        ("failed", "validation_error") if event["to"] == people[-1]["email"] else ("sent", None)))
     status, carried = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
     assert status == 200 and carried["campaign_id"] == "abc"
     for _ in range(200):
@@ -153,8 +153,10 @@ def test_a_send_that_stopped_part_way_is_carried_on_not_started_over(env, monkey
         time.sleep(0.01)
     assert people[0]["email"] not in [e["to"] for e in posted]  # not written to twice
     assert (last["sent"], last["failed"]) == (len(people) - 1, 1)
+    # Carried on, so it is the campaign's second round: its ids are fresh.
     tries = [e["event_id"] for e in posted if e["to"] == people[-1]["email"]]
-    assert tries == [f"site_notice:abc:{people[-1]['user_id']}", f"site_notice:abc:{people[-1]['user_id']}:2"]
+    assert tries == [f"site_notice:abc:{people[-1]['user_id']}:r2", f"site_notice:abc:{people[-1]['user_id']}:r2:2"]
+    assert last["paused"] is None and last["round"] == 2
 
 
 def test_a_try_the_website_never_answered_is_repeated_safely(monkeypatch):
@@ -170,8 +172,68 @@ def test_a_try_the_website_never_answered_is_repeated_safely(monkeypatch):
         (["sent"], True, ["site_notice:abc:u1"]),
     ):
         seen, queue = [], list(answers)
-        monkeypatch.setattr(site_notice, "_post", lambda event: seen.append(event["event_id"]) or queue.pop(0))
-        assert site_notice._deliver(state, person) is delivered and seen == ids
+        monkeypatch.setattr(site_notice, "_post",
+                            lambda event: seen.append(event["event_id"]) or (queue.pop(0), "why"))
+        assert site_notice._deliver(state, person)[0] is delivered and seen == ids
+
+
+def test_a_full_mail_quota_pauses_the_send_and_the_rest_go_out_later(env, monkeypatch):
+    """What happened on 1 December 2026: the mail service took the first
+    emails and then refused every one. The send must stop there, say why,
+    and later reach only the accounts that are still without it."""
+    import time
+
+    from datetime import UTC, datetime
+
+    from greencompute_persistence import session_scope
+    from greencompute_persistence.orm import UserORM
+
+    with session_scope(env.sf) as s:
+        for i in range(30):
+            s.add(UserORM(user_id=f"q{i:02d}", username=f"q{i:02d}", email=f"q{i:02d}@mail.example.io",
+                          display_name=f"Q{i}", profile_metadata={}, balance_credits=0,
+                          created_at=datetime(2026, 12, 1, 0, i, tzinfo=UTC)))
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    monkeypatch.setattr(site_notice.time, "sleep", lambda _seconds: None)
+    people = site_notice.recipients(env.sf)
+    total, quota, posted = len(people), {"left": 12}, []
+
+    def post(event):
+        posted.append(event)
+        if quota["left"] <= 0:
+            return "failed", "daily_quota_exceeded"
+        quota["left"] -= 1
+        return "sent", None
+
+    monkeypatch.setattr(site_notice, "_post", post)
+
+    def wait():
+        for _ in range(300):
+            last = site_notice.email_status(env.sf)["last"]
+            if last and last["finished_at"]:
+                return last
+            time.sleep(0.01)
+        raise AssertionError("the send did not stop")
+
+    assert call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")[0] == 200
+    last = wait()
+    # Twelve went out; after five refusals in a row it stopped instead of failing its way through the rest.
+    assert (last["sent"], last["failed"], last["paused"]) == (12, total - 12, "daily_quota_exceeded")
+    assert len({e["to"] for e in posted}) == 12 + site_notice.FAILURES_IN_A_ROW_BEFORE_PAUSE
+
+    # The quota is back: started again, it carries on with only those still without it.
+    quota["left"], first_round = 10_000, list(posted)
+    posted.clear()
+    status, carried = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert status == 200 and carried["campaign_id"] == last["campaign_id"] and carried["round"] == 2
+    last = wait()
+    assert (last["sent"], last["failed"], last["paused"]) == (total, 0, None)
+    reached_before = {e["to"] for e in first_round[:12]}
+    assert len(posted) == total - 12 and not ({e["to"] for e in posted} & reached_before)
+    assert all(e["event_id"].endswith(":r2") for e in posted)  # fresh ids: the refused ones were used up
+    # Everyone has it now: the same text again is refused.
+    assert call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")[0] == 400
 
 
 def test_the_email_routes_are_staff_only_and_need_the_mail_secret(env, monkeypatch):
