@@ -1204,6 +1204,38 @@ class ContractPaymentORM(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class TreasuryBuybackORM(Base):
+    """SN110 alpha the subnet's treasury wallet bought with TAO and keeps: a
+    treasury buyback. Not a burn (only gamma is bought back and burned).
+    Read from the chain by the deposit watcher (source "chain": an add-stake
+    by the treasury wallet on our subnet), or entered by staff for purchases
+    made before the watcher followed the wallet (source "staff"), with the
+    transaction so anyone can check it against the wallet."""
+
+    __tablename__ = "treasury_buybacks"
+
+    # "chain:<block>:<event index>" (one per StakeAdded event, so a block
+    # read twice records it once) or "staff:<uuid>".
+    buyback_id: Mapped[str] = mapped_column(String(96), primary_key=True)
+    netuid: Mapped[int] = mapped_column(Integer)
+    # The treasury coldkey that bought, and the hotkey the alpha is staked to.
+    wallet: Mapped[str] = mapped_column(String(64), index=True)
+    hotkey: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[str] = mapped_column(String(8))
+    bought_on: Mapped[date] = mapped_column(Date, index=True)
+    block_number: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tao_rao: Mapped[int] = mapped_column(BigInteger, default=0)
+    alpha_rao: Mapped[int] = mapped_column(BigInteger, default=0)
+    # What the TAO was worth when it was spent. None: read from the chain
+    # while no TAO price could be had; staff fill it in, and until then the
+    # purchase is listed but counts for nothing.
+    usd_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class FarmerPaymentORM(Base):
     """A payment made to a farmer for a month's statement (in USD, from
     alpha sold for TAO and USD), entered by staff after it is sent."""

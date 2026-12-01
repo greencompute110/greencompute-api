@@ -721,6 +721,43 @@ def _tao_transfers(events: list, dest_addrs: set[str]) -> list[tuple[int, str, i
     return found
 
 
+# Events that say alpha changed hands or places in an extrinsic, rather than
+# TAO buying it.
+_STAKE_SHUFFLES = ("stakeremoved", "stakemoved", "staketransferred", "stakeswapped", "stakeandhotkeytransferred")
+
+
+def _treasury_buys(events: list, wallet: str, want_netuid: int) -> list[tuple[int, str, int, int, object]]:
+    """The treasury wallet's purchases of our subnet's alpha in one block, as
+    (event_idx, hotkey staked to, tao_rao spent, alpha_rao bought,
+    extrinsic_idx): SubtensorModule.StakeAdded(coldkey, hotkey, tao, alpha,
+    netuid, fee) by the wallet on our subnet, in an extrinsic that only
+    added stake. One that also removed, moved, transferred or swapped stake
+    is alpha changing hands (a transfer in, a move between hotkeys), not a
+    purchase, and is left out."""
+    adds, shuffled = [], set()
+    for idx, ev in enumerate(events):
+        ev_obj = getattr(ev, "value", ev)
+        if not isinstance(ev_obj, dict):
+            continue
+        xidx = ev_obj.get("extrinsic_idx")
+        if ((ev_obj.get("module_id") or "").lower() == "subtensormodule"
+                and (ev_obj.get("event_id") or "").lower() in _STAKE_SHUFFLES):
+            shuffled.add(xidx)
+            continue
+        if not _is_event(ev_obj, "subtensormodule", "stakeadded"):
+            continue
+        vals = _event_values(ev_obj)
+        if not vals or len(vals) < 5:
+            continue
+        try:
+            coldkey, hotkey, tao, alpha, netuid = str(vals[0]), str(vals[1]), int(vals[2]), int(vals[3]), int(vals[4])
+        except (TypeError, ValueError):
+            continue
+        if coldkey == wallet and netuid == want_netuid and tao > 0 and xidx is not None:
+            adds.append((idx, hotkey, tao, alpha, xidx))
+    return [a for a in adds if a[4] not in shuffled]
+
+
 def _extrinsic_hashes(substrate, block_hash) -> dict:
     """extrinsic index -> 0x-hash for one block; empty if it can't be read."""
     try:
@@ -756,6 +793,19 @@ def scan_bittensor(repo: BillingRepository) -> int:
     from greencompute_gateway.infrastructure.price_feed import _subnet_netuid, get_price, subtensor_urls
     want_netuid = _subnet_netuid()
     service = _service(repo)
+    # The subnet's treasury wallet (a setting of the revenue page): its
+    # purchases of our alpha are the treasury buyback. Read from the same
+    # events as the deposits, so it costs no extra chain reads.
+    treasury_wallet = None
+    session_factory = getattr(repo, "session_factory", None)
+    if session_factory is not None:
+        try:
+            from greencompute_gateway.application import network_report, treasury as treasury_app
+
+            treasury_wallet = treasury_app.canonical_wallet(
+                network_report.get_settings(session_factory).get("treasury_wallet"))
+        except Exception:
+            log.exception("watcher bittensor: reading the treasury wallet failed; purchases wait for the next tick")
 
     prices: dict[str, float | None] = {}
 
@@ -793,6 +843,22 @@ def scan_bittensor(repo: BillingRepository) -> int:
                 log.warning("watcher bittensor: get_events block %d failed: %s", block_num, exc)
                 return scanned_through, True
 
+            buys = _treasury_buys(events, treasury_wallet, want_netuid) if treasury_wallet else []
+            if buys:
+                hashes = _extrinsic_hashes(substrate, block_hash)
+                try:
+                    for idx, hotkey, tao_rao, alpha_rao, xidx in buys:
+                        treasury_app.record_from_chain(
+                            session_factory, netuid=want_netuid, wallet=treasury_wallet, hotkey=hotkey,
+                            block=block_num, event_index=idx, tx_hash=hashes.get(xidx), tao_rao=tao_rao,
+                            alpha_rao=alpha_rao, tao_usd=price("tao"))
+                    network_report._forget_cache()
+                except Exception:
+                    # Customers' deposits in this block must still be credited: a
+                    # purchase that couldn't be written is entered by staff, with
+                    # its transaction, from the block named here.
+                    log.exception("watcher bittensor: recording a treasury purchase in block %d failed; "
+                                  "enter it by hand on the revenue admin page", block_num)
             found = [("tao", *t) for t in _tao_transfers(events, watched["tao"])]
             found += [("alpha", *a) for a in _alpha_deposits(events, watched["alpha"], want_netuid)]
             stray = _stray_alpha(events, watched["alpha"], want_netuid)

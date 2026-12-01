@@ -376,6 +376,46 @@ def test_bittensor_scanner_credits_alpha_invoice_by_exact_amount(svc, monkeypatc
     assert balance(svc, "bob") == 550
 
 
+def test_bittensor_scanner_records_the_treasury_wallets_purchases(svc, monkeypatch):
+    """The treasury wallet (a setting of the revenue page) buying our subnet's
+    alpha is a treasury buyback: read from the same events as the deposits,
+    recorded once with its block and transaction, never credited to anyone.
+    Alpha transferred to the wallet, and anybody else's purchase, are not."""
+    from greencompute_gateway.application import network_report, treasury
+
+    monkeypatch.setitem(sys.modules, "substrateinterface", FAKE_SUBSTRATE_MODULE)
+    wallet = Keypair.create_from_uri("//Treasury").ss58_address
+    someone = Keypair.create_from_uri("//Someone").ss58_address
+    network_report.update_settings(svc.repo.session_factory, {"treasury_wallet": wallet})
+    bought_at, moved_at = HEAD - 14, HEAD - 13
+    FakeSubstrate.events = {
+        bought_at: [
+            {"module_id": "SubtensorModule", "event_id": "StakeAdded", "extrinsic_idx": 4,
+             "attributes": [wallet, "5Hotkey", 2_500_000_000, 110_000_000_000, 110, 1_000]},
+            {"module_id": "SubtensorModule", "event_id": "StakeAdded", "extrinsic_idx": 5,
+             "attributes": [someone, "5Hotkey", 9_000_000_000, 400_000_000_000, 110, 1_000]},
+        ],
+        moved_at: [
+            {"module_id": "SubtensorModule", "event_id": "StakeAdded", "extrinsic_idx": 2,
+             "attributes": [wallet, "5Hotkey", 7_000_000_000, 300_000_000_000, 110, 0]},
+            {"module_id": "SubtensorModule", "event_id": "StakeTransferred", "extrinsic_idx": 2,
+             "attributes": [someone, wallet, "5Hotkey", 110, 110, 7_000_000_000]},
+        ],
+    }
+    FakeSubstrate.requested = []
+    credited = sum(dw.scan_bittensor(svc.repo) for _ in range(10))
+    assert credited == 0  # a buyback is nobody's credit
+    rows = treasury.purchases(svc.repo.session_factory, netuid=110, wallet=wallet)
+    assert [(r["buyback_id"], r["source"], r["tao"], r["alpha"], r["block"], r["tx_hash"]) for r in rows] == [
+        (f"chain:{bought_at}:0", "chain", "2.5", "110", bought_at, "0x" + f"{bought_at:064x}")]
+    assert rows[0]["usd_cents"] and rows[0]["hotkey"] == "5Hotkey"
+    # Reading the same blocks again records nothing new.
+    svc.repo.set_kv(dw.BITTENSOR_STATE_KEY, str(bought_at - 1)) if hasattr(svc.repo, "set_kv") else dw._kv_set(
+        svc.repo, dw.BITTENSOR_STATE_KEY, str(bought_at - 1))
+    sum(dw.scan_bittensor(svc.repo) for _ in range(5))
+    assert len(treasury.purchases(svc.repo.session_factory, netuid=110, wallet=wallet)) == 1
+
+
 def _fake_evm(monkeypatch, logs_by_to: dict, head: int = 1_000):
     def rpc(url, method, params, timeout=15.0):
         if method == "eth_blockNumber":

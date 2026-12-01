@@ -523,10 +523,15 @@ def test_buyback_owes_card_and_crypto_revenue_less_what_was_bought_back(env):
         "125.00", "100.00", "30.00", "70.00")
     assert (out["accruing_usd"], out["next_due"], out["settle_now_usd"]) == ("0.00", "2027-04-01", "70.00")
     assert out["paid_in_gamma_usd"] == "25.00" and out["tao_usd"] == 400.0 and out["tao_to_mint"] == "0.1750"
-    assert out["commands"][0] == "btcli gamma mint --netuid 110 --hotkey gc-buyback --amount-tao 0.1750"
-    assert "--service-hotkey 5CwckYmAV3fET8V9KTKfqds6BnRGACAgofECQqdYfa2Q9rvp" in out["commands"][1]
+    # One command: the treasury wallet buys that much alpha (and keeps it).
+    assert out["commands"] == [
+        "btcli stake add --netuid 110 --amount 0.1750 --wallet-name <treasury wallet> --hotkey <hotkey to stake to>"]
+    assert out["tao_to_buy"] == "0.1750"
     assert out["on_chain"]["spent_gamma"] == "555"  # every spend here, whenever
-    assert [entry["gamma"] for entry in out["log"]] == ["30"]
+    # Gamma the owner spent here is gamma (bought back and burned), not a treasury purchase.
+    assert [entry["gamma"] for entry in out["gamma_log"]] == ["30"] and out["log"] == []
+    assert (out["gamma_by_owner_usd"], out["paid_in_gamma_usd"], out["gamma_usd"]) == ("30.00", "25.00", "55.00")
+    assert (out["treasury_buyback_usd"], out["buyback_usd"]) == ("0.00", "55.00")
     assert [(q["start"], q["complete"]) for q in out["periods"]] == [("2027-01-01", False), ("2026-10-01", True)]
     staff = report.build(env.sf, admin=True, now=JANUARY)["buybacks"]
     assert (staff["to_buy_back_usd"], staff["outstanding_usd"], staff["accruing_usd"]) == ("100.00", "70.00", "0.00")
@@ -547,6 +552,137 @@ def test_buyback_owes_card_and_crypto_revenue_less_what_was_bought_back(env):
     report.update_settings(env.sf, {"period": "week"})
     out = report.buyback(env.sf, now=NOW + timedelta(days=7))
     assert (out["to_buy_back_usd"], out["next_due"]) == ("100.00", "2026-12-07")
+
+
+WALLET = "5D53sX6AwAzXUB24G85Ch35hYr5rCpXjYFWpFTe4uzBb75sL"
+OTHER = "5CwckYmAV3fET8V9KTKfqds6BnRGACAgofECQqdYfa2Q9rvp"
+
+
+def test_the_treasury_wallet_is_a_setting_and_must_be_a_real_address(env):
+    assert report.get_settings(env.sf)["treasury_wallet"] == ""
+    status, _ = call("PUT", "/platform/admin/report/settings", {"treasury_wallet": "not-an-address"}, key="gk_admin")
+    assert status == 400
+    status, settings = call("PUT", "/platform/admin/report/settings", {"treasury_wallet": f"  {WALLET} "},
+                            key="gk_admin")
+    assert status == 200 and settings["treasury_wallet"] == WALLET
+    assert report.build(env.sf, now=NOW)["buybacks"]["treasury"]["wallet"] == WALLET
+    report.update_settings(env.sf, {"treasury_wallet": ""})  # taken off again
+    assert report.build(env.sf, now=NOW)["buybacks"]["treasury"]["wallet"] is None
+
+
+def test_buyback_is_the_treasury_wallets_purchases_plus_gamma(env):
+    """The owner's rules: a treasury buyback is alpha the treasury wallet
+    bought and keeps (checked against that wallet); gamma is bought back and
+    burned; the buyback figure is the two together."""
+    from greencompute_gateway.application import treasury
+
+    ledger(env, "card", 60000, ref="stripe:cs_1", when=datetime(2026, 11, 3, tzinfo=UTC))
+    ledger(env, "gamma", 2500, ref="gamma:110:0:svc:hk:25", when=datetime(2026, 11, 4, tzinfo=UTC))
+    with session_scope(env.sf) as s:
+        s.add(GammaSpendORM(spend_id="c1", netuid=110, subnet_counter=0, service_hotkey="svc", hotkey="cus",
+                            kind="customer", amount_raw=25 * G, total_raw=25 * G, block_number=9_576_000,
+                            observed_at=datetime(2026, 11, 4, tzinfo=UTC)))
+    # No wallet set: nothing can be a treasury purchase, and staff can't enter one.
+    status, body = call("POST", "/platform/admin/treasury-buybacks",
+                        {"bought_on": "2026-11-10", "tao": 1, "usd": 400}, key="gk_admin")
+    assert status == 400 and "treasury wallet" in body["error"]["message"]
+    report.update_settings(env.sf, {"treasury_wallet": WALLET})
+    # The watcher read two purchases; the same event read again is recorded once.
+    args = dict(netuid=110, wallet=WALLET, hotkey=OTHER, tx_hash="0x" + "cd" * 32, tao_rao=G // 2,
+                alpha_rao=20 * G, tao_usd=400.0, when=datetime(2026, 11, 20, 9, tzinfo=UTC))
+    assert treasury.record_from_chain(env.sf, block=9_600_000, event_index=7, **args) is True
+    assert treasury.record_from_chain(env.sf, block=9_600_000, event_index=7, **args) is False
+    # One read while there was no TAO price: listed, counts for nothing until staff value it.
+    assert treasury.record_from_chain(env.sf, block=9_600_100, event_index=2,
+                                      **{**args, "tao_usd": None, "tx_hash": None}) is True
+    # A purchase made before the watcher followed the wallet, entered by staff with its transaction.
+    status, entered = call("POST", "/platform/admin/treasury-buybacks", {
+        "bought_on": "2026-11-05", "tao": 0.25, "alpha": 9.5, "usd": 110.5, "tx_hash": "0x" + "ef" * 32,
+        "note": "first one"}, key="gk_admin")
+    assert status == 200 and (entered["source"], entered["tao"], entered["alpha"], entered["usd"]) == (
+        "staff", "0.25", "9.5", "110.50")
+    # One from before the counting-from date is not counted.
+    call("POST", "/platform/admin/treasury-buybacks", {"bought_on": "2026-10-01", "tao": 5, "usd": 2000},
+         key="gk_admin")
+
+    out = report.buyback(env.sf, now=JANUARY)
+    # Treasury: 0.5 TAO at $400 + $110.50 (the unvalued one counts for nothing). Gamma: the customer's $25.
+    assert (out["treasury_buyback_usd"], out["treasury_buybacks"], out["gamma_usd"], out["buyback_usd"]) == (
+        "310.50", 3, "25.00", "335.50")
+    assert out["treasury"] == {"wallet": WALLET, "netuid": 110, "tao": "1.25", "alpha": "49.5", "unvalued": 1}
+    # $600 of revenue not paid in gamma was ours to buy back; the treasury bought $310.50 of it.
+    assert (out["to_buy_back_usd"], out["bought_back_usd"], out["outstanding_usd"]) == ("600.00", "310.50", "289.50")
+    assert [(r["bought_on"], r["source"], r["tao"], r["usd"]) for r in out["log"]] == [
+        ("2026-11-20", "chain", "0.5", None), ("2026-11-20", "chain", "0.5", "200.00"),
+        ("2026-11-05", "staff", "0.25", "110.50")]
+    assert out["log"][1]["tx_hash"] == "0x" + "cd" * 32 and out["log"][1]["block"] == 9_600_000
+    assert out["on_chain"]["treasury_wallet"] == WALLET
+    assert out["commands"][0].startswith("btcli stake add --netuid 110 --amount ")
+
+    # The public page gets the same totals and the wallet, with no raw amounts or ids of its own.
+    public = report.build(env.sf, now=JANUARY)["buybacks"]
+    assert (public["buyback_usd"], public["treasury_buyback_usd"], public["gamma_usd"]) == (
+        "335.50", "310.50", "25.00")
+    assert public["treasury"]["wallet"] == WALLET and len(public["log"]) == 3
+    assert not [k for row in public["log"] for k in row if k.endswith(("_cents", "_rao")) or k == "buyback_id"]
+
+    # Staff value the purchase that had no price, and correct or remove what they entered.
+    status, body = call("GET", "/platform/admin/report", key="gk_admin")
+    listed = {row["buyback_id"]: row for row in body["treasury_buybacks"]}
+    assert len(listed) == 4 and "chain:9600100:2" in listed  # every row, the early one included
+    status, fixed = call("PATCH", "/platform/admin/treasury-buybacks/chain:9600100:2", {"usd": 199}, key="gk_admin")
+    assert status == 200 and fixed["usd"] == "199.00"
+    # What the chain said can't be rewritten or deleted.
+    assert call("PATCH", "/platform/admin/treasury-buybacks/chain:9600100:2", {"tao": 9}, key="gk_admin")[0] == 400
+    assert call("DELETE", "/platform/admin/treasury-buybacks/chain:9600100:2", key="gk_admin")[0] == 400
+    status, fixed = call("PATCH", f"/platform/admin/treasury-buybacks/{entered['buyback_id']}",
+                         {"usd": 100, "tao": 0.3}, key="gk_admin")
+    assert status == 200 and (fixed["usd"], fixed["tao"]) == ("100.00", "0.3")
+    assert report.buyback(env.sf, now=JANUARY)["treasury_buyback_usd"] == "499.00"
+    assert call("DELETE", f"/platform/admin/treasury-buybacks/{entered['buyback_id']}", key="gk_admin")[0] == 200
+    assert call("DELETE", f"/platform/admin/treasury-buybacks/{entered['buyback_id']}", key="gk_admin")[0] == 404
+    assert report.buyback(env.sf, now=JANUARY)["treasury_buyback_usd"] == "399.00"
+    for method, path in (("POST", "/platform/admin/treasury-buybacks"),
+                         ("PATCH", "/platform/admin/treasury-buybacks/x"),
+                         ("DELETE", "/platform/admin/treasury-buybacks/x")):
+        assert call(method, path, {} if method != "DELETE" else None)[0] == 401
+    # Another wallet set: the page only shows what can be checked against the wallet it names.
+    report.update_settings(env.sf, {"treasury_wallet": OTHER})
+    assert report.buyback(env.sf, now=JANUARY)["treasury_buyback_usd"] == "0.00"
+    # Bad entries are refused.
+    for bad in ({"bought_on": "soon", "tao": 1, "usd": 1}, {"bought_on": "2026-11-05", "tao": 0, "usd": 1},
+                {"bought_on": "2026-11-05", "tao": 1}, {"bought_on": "2999-01-01", "tao": 1, "usd": 1}):
+        assert call("POST", "/platform/admin/treasury-buybacks", bad, key="gk_admin")[0] == 400, bad
+
+
+def test_only_a_plain_purchase_by_the_treasury_wallet_counts(env):
+    """A StakeAdded by the treasury wallet on our subnet, in an extrinsic
+    that only added stake. Alpha that was moved or transferred in, another
+    wallet's purchase, and another subnet's alpha are not buybacks."""
+    from greencompute_gateway.infrastructure.deposit_watcher import _treasury_buys
+
+    def added(x, coldkey=WALLET, netuid=110, tao=2 * G, alpha=90 * G):
+        return {"module_id": "SubtensorModule", "event_id": "StakeAdded", "extrinsic_idx": x,
+                "attributes": (coldkey, OTHER, tao, alpha, netuid, 1_000)}
+
+    def other(event_id, x):
+        return {"module_id": "SubtensorModule", "event_id": event_id, "extrinsic_idx": x, "attributes": ()}
+
+    events = [
+        added(3),                                  # 0: a purchase
+        added(4, coldkey=OTHER),                   # 1: somebody else's
+        added(5, netuid=51),                       # 2: another subnet
+        other("StakeRemoved", 6), added(6),        # 3,4: moved between hotkeys
+        added(7), other("StakeTransferred", 7),    # 5,6: transferred in
+        other("StakeSwapped", 8), added(8),        # 7,8: swapped from another subnet
+        {**added(9), "extrinsic_idx": None},       # 9: not from an extrinsic
+        added(10, tao=0),                          # 10: nothing spent
+        {"module_id": "Balances", "event_id": "Transfer", "extrinsic_idx": 3, "attributes": ("a", "b", 1)},
+        added(11, tao=G // 4, alpha=10 * G),       # 12: a second purchase
+    ]
+    assert _treasury_buys(events, WALLET, 110) == [(0, OTHER, 2 * G, 90 * G, 3), (12, OTHER, G // 4, 10 * G, 11)]
+    assert _treasury_buys(events, WALLET, 51) == [(2, OTHER, 2 * G, 90 * G, 5)]
+    assert _treasury_buys([], WALLET, 110) == []
 
 
 def test_buyback_without_a_price_gives_no_amount(env, monkeypatch):
@@ -1114,10 +1250,12 @@ def test_the_public_report_gives_usd_totals_only(env, monkeypatch):
     public = report.build(env.sf, now=NOW)
     revenue = public["revenue"]
     assert (revenue["total_usd"], revenue["normal_usd"], revenue["contracts_usd"]) == ("9067.00", "67.00", "9000.00")
+    # Revenue has two kinds: on-demand (the name the page uses for what came through the website) and contracts.
+    assert revenue["on_demand_usd"] == "67.00" and revenue["periods"][0]["on_demand_usd"] == "67.00"
     for key in ("by_method", "by_currency", "paid_in_usd"):
         assert key not in revenue, key
     assert set(revenue["periods"][0]) == {"start", "end", "counted_from", "complete", "usd", "normal_usd",
-                                          "contract_usd", "to_buy_back_usd"}
+                                          "on_demand_usd", "contract_usd", "to_buy_back_usd"}
     assert (revenue["periods"][0]["usd"], revenue["periods"][0]["to_buy_back_usd"]) == ("9067.00", "9060.00")
     text = json.dumps(revenue)
     assert not [w for w in ("card", "crypto", "usdc", "usdt", "tao_", "alpha", "gamma") if w in text.lower()]

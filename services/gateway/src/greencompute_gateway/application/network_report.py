@@ -131,6 +131,11 @@ DEFAULT_SETTINGS = {
     # None only in settings saved before the pages were split, where it
     # reads as `published` did; every save writes a true or false.
     "revenue_published": None,
+    # The subnet's treasury wallet (a Bittensor address), shown on the
+    # revenue page: what a treasury buyback is checked against. "" until the
+    # owner gives it. Its purchases of SN110 alpha are read from the chain
+    # (application/treasury.py).
+    "treasury_wallet": "",
     "since": "2026-11-01",
     "revenue_basis": "paid",
     # What money is reported by, and when a buyback falls due: after each
@@ -247,6 +252,15 @@ def update_settings(session_factory, changes: dict) -> dict:
                    "show_contracts", "show_currencies"):
             if not isinstance(value, bool):
                 raise ReportError(f"{key} must be true or false")
+        elif key == "treasury_wallet":
+            from greencompute_gateway.application import treasury
+
+            if str(value or "").strip():
+                value = treasury.canonical_wallet(value)
+                if value is None:
+                    raise ReportError("treasury_wallet must be a Bittensor address (or empty to remove it)")
+            else:
+                value = ""
         elif key == "period":
             if value not in PERIODS:
                 raise ReportError(f"period must be one of {list(PERIODS)}")
@@ -1170,6 +1184,7 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
                 # For staff: the normal flow (everything but contracts) and
                 # each currency of it; card and gamma are above.
                 "normal_usd": _usd(usd_cents - contract_cents),
+                "on_demand_usd": _usd(usd_cents - contract_cents),
                 **{f"{c}_usd": _usd(sum(paid.get(d, {}).get(c, 0) for d in days)) for c in CRYPTO},
                 # What the owner buys back for the period: on the paid basis
                 # everything but the gamma; not worked out per period on the
@@ -1196,6 +1211,9 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
         "by_method_cents": by_method,
         # For staff: the two flows, and the normal flow by currency.
         "normal_usd": _usd(total - by_method["contract"]),
+        # The same figure under the name the page shows it by: revenue has
+        # two kinds, on-demand (through the website) and contracts.
+        "on_demand_usd": _usd(total - by_method["contract"]),
         "contracts_usd": _usd(by_method["contract"]),
         "by_currency": [{"currency": c, "label": label, "usd": _usd(by_currency[c])} for c, label in CURRENCIES],
         "bought_back_by_customers_cents": min(already, max(0, total)),
@@ -1215,58 +1233,86 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
 
 
 def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
+    """Buybacks, as the owner defines them (1 December 2026):
+    - treasury buyback: SN110 alpha the treasury wallet bought with TAO and
+      keeps (application/treasury.py), checked against that wallet on chain.
+      A buyback, not a burn;
+    - gamma: bought back AND burned. Revenue customers paid in gamma (they
+      burned alpha to mint it), plus any gamma the owner minted and spent at
+      our own service;
+    - buyback: the two together.
+    Revenue not paid in gamma is ours to buy back, and falls due when its
+    period has ended; what the treasury bought (and any gamma the owner
+    spent) counts against it."""
+    from greencompute_gateway.application import treasury
+    from greencompute_gateway.application.gamma import last_block
+
     since = _since(settings)
     netuid = g.netuid()
+    wallet = treasury.canonical_wallet(settings.get("treasury_wallet"))
     with session_scope(session_factory) as session:
         rows = session.scalars(
             select(GammaSpendORM).where(GammaSpendORM.netuid == netuid, GammaSpendORM.kind == "treasury",
                                         GammaSpendORM.observed_at >= since)
             .order_by(GammaSpendORM.block_number.desc(), GammaSpendORM.observed_at.desc())
         ).all()
-        log_rows = [{
+        gamma_log = [{
             "gamma": g.gamma_text(r.amount_raw), "usd": _usd(g.base_cents(r.amount_raw)), "block": r.block_number,
             "tx_hash": r.tx_hash, "observed_at": r.observed_at.isoformat() if r.observed_at else None,
         } for r in rows]
-        bought_cents = sum(g.base_cents(r.amount_raw) for r in rows)
+        owner_gamma_cents = sum(g.base_cents(r.amount_raw) for r in rows)
         spent_raw = int(session.scalar(select(func.coalesce(func.sum(GammaSpendORM.amount_raw), 0)).where(
             GammaSpendORM.netuid == netuid)) or 0)
-    from greencompute_gateway.application.gamma import last_block
+    bought = treasury.purchases(session_factory, netuid=netuid, wallet=wallet, since=since.date())
+    bought_totals = treasury.totals(bought)
+    treasury_cents = bought_totals["cents"]
 
     by_customers = revenue["bought_back_by_customers_cents"]
-    # Revenue paid in gamma was bought back by the customer; the rest is
-    # ours to buy back, and falls due when its period has ended.
+    gamma_cents = by_customers + owner_gamma_cents
+    # What we have bought back ourselves, against what is ours to buy back.
+    ours = treasury_cents + owner_gamma_cents
     owed = max(0, revenue["total_cents"] - by_customers)
     due = min(owed, max(0, revenue["due_cents"] - revenue["due_by_customers_cents"]))
     return {
         "period": revenue["period"],
+        # The headline: treasury buyback + gamma.
+        "buyback_cents": treasury_cents + gamma_cents,
+        "buyback_usd": _usd(treasury_cents + gamma_cents),
+        "treasury_buyback_usd": _usd(treasury_cents),
+        "treasury_buybacks": bought_totals["count"],
+        "gamma_usd": _usd(gamma_cents),
+        "paid_in_gamma_usd": _usd(by_customers),
+        "gamma_by_owner_usd": _usd(owner_gamma_cents),
         "to_buy_back_cents": due,
         "to_buy_back_usd": _usd(due),
-        "bought_back_usd": _usd(bought_cents),
-        # The same figure under the name the dashboard shows it by: what
-        # the treasury (the subnet owner) has bought back and burned.
-        "treasury_buyback_usd": _usd(bought_cents),
-        "treasury_buybacks": len(rows),
-        "outstanding_cents": max(0, due - bought_cents),
-        "outstanding_usd": _usd(max(0, due - bought_cents)),
-        "paid_in_gamma_usd": _usd(by_customers),
+        "bought_back_usd": _usd(ours),
+        "outstanding_cents": max(0, due - ours),
+        "outstanding_usd": _usd(max(0, due - ours)),
         # The period in progress: not due until it ends (`next_due`).
         "accruing_usd": _usd(owed - due),
         "next_due": revenue["next_due_day"],
         # Everything up to today, due or not, less what was bought back.
-        "settle_now_cents": max(0, owed - bought_cents),
-        "settle_now_usd": _usd(max(0, owed - bought_cents)),
-        "log": log_rows[:50],
+        "settle_now_cents": max(0, owed - ours),
+        "settle_now_usd": _usd(max(0, owed - ours)),
+        # The treasury wallet and what it bought: the reference for the
+        # treasury buyback. `wallet` is None until the owner gives it.
+        "treasury": {"wallet": wallet, "netuid": netuid, "tao": bought_totals["tao"],
+                     "alpha": bought_totals["alpha"], "unvalued": bought_totals["unvalued"]},
+        "log": [{"bought_on": r["bought_on"], "tao": r["tao"], "alpha": r["alpha"], "usd": r["usd"],
+                 "block": r["block"], "tx_hash": r["tx_hash"], "source": r["source"]} for r in bought[:50]],
+        "gamma_log": gamma_log[:50],
         "on_chain": {
             "netuid": netuid,
+            "treasury_wallet": wallet,
             "service_hotkey": g.service_hotkey(),
             "service_hotkeys": g.service_hotkeys(),
             "spent_gamma": g.gamma_text(spent_raw),
             "scope": "All gamma ever spent at our service hotkeys: customers' payments (credited, or waiting for "
-                     "the weekly gamma limit), our buybacks and any spends we refused to credit. It counts from "
-                     "the first spend, not from the report's start.",
+                     "the weekly gamma limit), gamma the owner spent here and any spends we refused to credit. "
+                     "It counts from the first spend, not from the report's start.",
             "as_of_block": last_block(session_factory),
-            "how_to_check": "SubtensorModule.GammaSpent(netuid, service hotkey, *) at any finalized block: "
-                            "the sum is every gamma payment and buyback made here.",
+            "how_to_check": "Treasury buybacks: the treasury wallet's add-stake transactions on this netuid. "
+                            "Gamma: SubtensorModule.GammaSpent(netuid, service hotkey, *) at any finalized block.",
         },
     }
 
@@ -1291,7 +1337,7 @@ def buyback(session_factory, *, now: datetime | None = None) -> dict:
 
     tao = in_tao(out["outstanding_cents"])
     settle = in_tao(out["settle_now_cents"])
-    netuid, service = g.netuid(), g.service_hotkey()
+    netuid = g.netuid()
     return {
         "since": settings["since"],
         "basis": settings["revenue_basis"],
@@ -1300,18 +1346,19 @@ def buyback(session_factory, *, now: datetime | None = None) -> dict:
         "tao_usd": tao_usd,
         "tao_to_mint": f"{tao:.4f}" if tao else None,
         "settle_now_tao": f"{settle:.4f}" if settle else None,
+        # The same amount under the name the page shows it by.
+        "tao_to_buy": f"{tao:.4f}" if tao else None,
         "commands": [
-            f"btcli gamma mint --netuid {netuid} --hotkey gc-buyback --amount-tao {tao:.4f}",
-            f"btcli gamma spend --netuid {netuid} --service-hotkey {service} --amount-gamma <the gamma the mint gave> "
-            "-H gc-buyback",
+            f"btcli stake add --netuid {netuid} --amount {tao:.4f} --wallet-name <treasury wallet> "
+            "--hotkey <hotkey to stake to>",
         ] if tao else [],
         "periods": [{"start": p["start"], "end": p["end"], "counted_from": p["counted_from"],
                      "complete": p["complete"], "revenue_usd": p["usd"], "gamma_usd": p["gamma_usd"],
                      "to_buy_back_usd": p["to_buy_back_usd"]} for p in revenue["periods"]],
-        "note": "A buyback falls due when its period has ended. Signed by the subnet owner coldkey: mint gamma "
-                "with the TAO into the buyback hotkey, then spend it at our service hotkey. The gateway records "
-                "the spend as a buyback within a minute; it is never credited to an account. Keep the deposit "
-                "open until it shows here.",
+        "note": "A buyback falls due when its period has ended. The treasury wallet buys SN110 alpha with that "
+                "much TAO and keeps it (an add-stake on this netuid, signed by the treasury wallet). The gateway "
+                "reads the purchase from the chain within a few minutes. One made before the wallet was set "
+                "here is entered by hand, with its transaction.",
     }
 
 

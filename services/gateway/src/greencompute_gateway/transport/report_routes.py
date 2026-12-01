@@ -17,6 +17,8 @@ Staff (admin key), kept out of the public spec:
 - POST /platform/admin/farmers, PATCH /platform/admin/farmers/{id}
 - PUT  /platform/admin/machines/{node_id}: whose machine it is / hide it
 - GET  /platform/admin/buyback: what is owed and the commands for it
+- POST /platform/admin/treasury-buybacks, PATCH and DELETE
+  /platform/admin/treasury-buybacks/{id}: a treasury purchase staff enter
 - GET  /platform/admin/farmers/{id}/statement?month=YYYY-MM
 - POST /platform/admin/farmers/{id}/payments, DELETE /platform/admin/farmer-payments/{id}
 """
@@ -26,6 +28,7 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import JSONResponse
 
 from greencompute_gateway.application import network_report as report
+from greencompute_gateway.application import treasury
 from greencompute_gateway.transport.errors import coded
 
 router = APIRouter()
@@ -46,7 +49,7 @@ def _admin(authorization, x_api_key):
 def _call(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
-    except report.ReportError as exc:
+    except (report.ReportError, treasury.TreasuryError) as exc:
         raise coded(400, "invalid_request", str(exc)) from exc
 
 
@@ -74,15 +77,16 @@ def network_report() -> JSONResponse:
 @router.get("/platform/revenue", tags=["report"], summary="Revenue and buybacks")
 def revenue_and_buybacks() -> JSONResponse:
     """Subnet 110's revenue in US dollars per period (`period`: quarter by
-    default) in two flows: the normal flow through the website
-    (`normal_usd`), and contracts agreed directly (`contracts`: label,
+    default), of two kinds: on-demand, through the website
+    (`on_demand_usd`), and contracts agreed directly (`contracts`: label,
     term and what was received; never a name). Figures run through
     `revenue.through` (the end of the last completed week unless
-    `revenue.public_through` says otherwise). Then the treasury buyback:
-    how much of that revenue has been bought back as SN110 alpha and
-    burned, what falls due next, and the on-chain total to check it
-    against. The network's GPUs are a report of their own:
-    `GET /platform/report`. Refreshed every minute."""
+    `revenue.public_through` says otherwise). Then the buyback
+    (`buyback_usd`), which is two things together: the treasury buyback,
+    SN110 alpha the treasury wallet bought (`treasury.wallet`, to check it
+    against on chain), and gamma, which is bought back and burned. The
+    network's GPUs are a report of their own: `GET /platform/report`.
+    Refreshed every minute."""
     value = report.public_revenue(_sf())
     if value is None:
         raise coded(404, "not_found", "revenue and buybacks aren't published yet")
@@ -107,6 +111,11 @@ def admin_report(
         "machines": report.machines(sf),
         "farmers": report.list_farmers(sf),
         "contracts": report.list_contracts(sf),
+        # Every purchase of the treasury wallet, with its id, for staff to correct.
+        "treasury_buybacks": [
+            {k: v for k, v in row.items() if k not in ("usd_cents", "tao_rao", "alpha_rao")}
+            for row in treasury.purchases(sf, netuid=report.g.netuid(),
+                                          wallet=treasury.canonical_wallet(settings.get("treasury_wallet")))],
         "adjustments": report.adjustments(sf),
         "bases": report.BASES,
     }
@@ -270,3 +279,46 @@ def admin_delete_contract_payment(
     _admin(authorization, x_api_key)
     _found(report.delete_contract_payment(_sf(), payment_id), "payment")
     return {"deleted": True, "payment_id": payment_id}
+
+
+@router.post("/platform/admin/treasury-buybacks", include_in_schema=False)
+def admin_record_treasury_buyback(
+    payload: dict,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """A purchase by the treasury wallet that the watcher didn't read (made
+    before the wallet was set): {"bought_on": "YYYY-MM-DD", "tao": n,
+    "usd": n, "alpha": n?, "tx_hash": "0x…"?, "note": "…"?}."""
+    key = _admin(authorization, x_api_key)
+    sf = _sf()
+    wallet = treasury.canonical_wallet(report.get_settings(sf).get("treasury_wallet"))
+    out = _call(treasury.record_by_staff, sf, payload, netuid=report.g.netuid(), wallet=wallet,
+                by=getattr(key, "user_id", None))
+    report._forget_cache()
+    return out
+
+
+@router.patch("/platform/admin/treasury-buybacks/{buyback_id}", include_in_schema=False)
+def admin_update_treasury_buyback(
+    buyback_id: str,
+    payload: dict,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    _admin(authorization, x_api_key)
+    out = _found(_call(treasury.update, _sf(), buyback_id, payload), "treasury buyback")
+    report._forget_cache()
+    return out
+
+
+@router.delete("/platform/admin/treasury-buybacks/{buyback_id}", include_in_schema=False)
+def admin_delete_treasury_buyback(
+    buyback_id: str,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    _admin(authorization, x_api_key)
+    _found(_call(treasury.delete, _sf(), buyback_id), "treasury buyback")
+    report._forget_cache()
+    return {"deleted": True}
