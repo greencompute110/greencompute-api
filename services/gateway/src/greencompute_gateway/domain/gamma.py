@@ -47,8 +47,16 @@ from __future__ import annotations
 
 import os
 
+#: The hotkey SN110's service is listed under on chain (Services[110], read
+#: 2026-12-01, the day the owner switched gamma on and listed it): the
+#: owner's validator hotkey, uid 0. Customers spend their gamma at it; a
+#: spend at a hotkey with no listing is refused by the chain
+#: (ServiceDoesNotExist).
+SN110_SERVICE_HOTKEY = "5CCf21ieTFDMkVMs9BHe2Tb6ysVDGVHqbgKjU21CURLPq32d"
 #: SN110's subnet-owner hotkey on mainnet (SubnetOwnerHotkey[110], read
-#: 2026-11-23). The service is published for it.
+#: 2026-11-23), uid 158: where the service was first meant to be listed. It
+#: stays one of our service hotkeys, so a spend there is read too should the
+#: owner ever list it as well.
 SN110_OWNER_HOTKEY = "5CwckYmAV3fET8V9KTKfqds6BnRGACAgofECQqdYfa2Q9rvp"
 #: SN110's owner coldkey (SubnetOwner[110], read 2026-11-24): it signs the
 #: buybacks, so gamma its deposits spend at our service is ours.
@@ -89,8 +97,9 @@ def netuid() -> int:
 
 
 def service_hotkeys() -> list[str]:
-    """Our service hotkeys, the one customers spend at first."""
-    return _hotkeys("GREENCOMPUTE_GAMMA_SERVICE_HOTKEYS", [SN110_OWNER_HOTKEY])
+    """Our service hotkeys, the one customers spend at first: the one the
+    service is listed under on chain."""
+    return _hotkeys("GREENCOMPUTE_GAMMA_SERVICE_HOTKEYS", [SN110_SERVICE_HOTKEY, SN110_OWNER_HOTKEY])
 
 
 def service_hotkey() -> str:

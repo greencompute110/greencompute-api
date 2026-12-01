@@ -726,7 +726,9 @@ def test_gamma_is_not_an_invoice_currency(env, monkeypatch):
     assert key_limits._bonus_rates()["gamma"] == 0.0 and gamma.bonus_pct() == 0.0
     # An all-separator setting falls back to the default rather than break the spec.
     monkeypatch.setenv("GREENCOMPUTE_GAMMA_SERVICE_HOTKEYS", " , ")
-    assert gamma.service_hotkeys() == [gamma.SN110_OWNER_HOTKEY]
+    assert gamma.service_hotkeys() == [gamma.SN110_SERVICE_HOTKEY, gamma.SN110_OWNER_HOTKEY]
+    # Customers are sent to the hotkey the service is listed under on chain.
+    assert gamma.service_hotkey() == "5CCf21ieTFDMkVMs9BHe2Tb6ysVDGVHqbgKjU21CURLPq32d"
 
 
 def test_watcher_backs_off_while_the_chain_cannot_be_read(env, monkeypatch):
@@ -1241,3 +1243,43 @@ def test_limit_in_the_public_and_staff_views(env):
     app.openapi_schema = None
     assert not any(path.startswith("/platform/admin/gamma") for path in app.openapi()["paths"])
     app.openapi_schema = None
+
+
+def test_the_status_follows_whichever_of_our_hotkeys_is_listed_on_chain():
+    """The chain takes a spend only at a hotkey with a listing. On 1 December
+    2026 the owner listed the service under the validator hotkey (uid 0), not
+    the owner hotkey first planned: the status names the listed one."""
+    from greencompute_gateway.infrastructure import gamma_watcher
+
+    class Substrate:
+        def __init__(self, enabled, listings):
+            self.enabled, self.listings = enabled, listings
+
+        def query(self, module, item, params=None, block_hash=None):
+            if item == "SubnetGammaEnabled":
+                return self.enabled
+            if item == "Services":
+                url = self.listings.get(params[1])
+                return {"url": url.encode()} if url else None
+            if item == "SubnetOwner":
+                return gamma.SN110_OWNER_COLDKEY
+            if item == "SubnetOwnerHotkey":
+                return gamma.SN110_OWNER_HOTKEY
+            raise AssertionError(item)
+
+    ours = [gamma.SN110_SERVICE_HOTKEY, gamma.SN110_OWNER_HOTKEY]
+    url = "https://api.green-compute.com/gamma/services.json"
+    # As it is on chain now: on, and listed under the validator hotkey.
+    status = gamma_watcher.read_status(Substrate(True, {gamma.SN110_SERVICE_HOTKEY: url}), "h", 110, ours)
+    assert (status["gamma_enabled"], status["service_hotkey"], status["service_url"]) == (
+        True, gamma.SN110_SERVICE_HOTKEY, url)
+    assert status["listed"] == {gamma.SN110_SERVICE_HOTKEY: url}
+    # Listed under the other of ours only: that one is named, so the mismatch can be seen and alerted.
+    status = gamma_watcher.read_status(Substrate(True, {gamma.SN110_OWNER_HOTKEY: url}), "h", 110, ours)
+    assert (status["service_hotkey"], status["service_url"]) == (gamma.SN110_OWNER_HOTKEY, url)
+    # Nothing listed: our first hotkey, no url, so gamma is not accepted.
+    status = gamma_watcher.read_status(Substrate(True, {}), "h", 110, ours)
+    assert (status["service_hotkey"], status["service_url"], status["listed"]) == (
+        gamma.SN110_SERVICE_HOTKEY, None, {})
+    # One hotkey given as before still works.
+    assert gamma_watcher.read_status(Substrate(False, {}), "h", 110, ours[0])["gamma_enabled"] is False

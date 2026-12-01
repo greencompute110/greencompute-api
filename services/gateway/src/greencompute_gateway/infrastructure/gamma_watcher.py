@@ -167,16 +167,27 @@ def spend_events(substrate, netuid: int, services: set[str], first: int, last: i
     return found
 
 
-def read_status(substrate, head, netuid: int, service: str) -> dict:
+def read_status(substrate, head, netuid: int, services: list[str] | str) -> dict:
+    """Whether gamma is on for the subnet, and which of our service hotkeys
+    is listed on chain (`Services[netuid, hotkey]` holds the url of its
+    services.json). `service_hotkey` is the first of ours that is listed,
+    or our first when none is; `listed` says the url of each that is. A
+    spend is only possible at a listed hotkey."""
+    services = [services] if isinstance(services, str) else list(services)
     enabled = bool(_value(substrate.query("SubtensorModule", "SubnetGammaEnabled", [netuid], block_hash=head)))
-    try:
-        listing = _value(substrate.query("SubtensorModule", "Services", [netuid, service], block_hash=head))
-    except Exception:  # noqa: BLE001
-        listing = None
-    url = listing.get("url") if isinstance(listing, dict) else None
-    if isinstance(url, (bytes, bytearray)):
-        url = url.decode("utf-8", "replace")
-    out = {"gamma_enabled": enabled, "service_hotkey": service, "service_url": url or None}
+    listed: dict[str, str] = {}
+    for candidate in services:
+        try:
+            listing = _value(substrate.query("SubtensorModule", "Services", [netuid, candidate], block_hash=head))
+        except Exception:  # noqa: BLE001
+            listing = None
+        url = listing.get("url") if isinstance(listing, dict) else None
+        if isinstance(url, (bytes, bytearray)):
+            url = url.decode("utf-8", "replace")
+        if url:
+            listed[candidate] = str(url)
+    service = next((s for s in services if s in listed), services[0])
+    out = {"gamma_enabled": enabled, "service_hotkey": service, "service_url": listed.get(service), "listed": listed}
     try:
         out["owner_coldkey"] = str(_value(substrate.query("SubtensorModule", "SubnetOwner", [netuid], block_hash=head)))
         out["owner_hotkey"] = str(_value(substrate.query("SubtensorModule", "SubnetOwnerHotkey", [netuid],
@@ -316,8 +327,17 @@ def scan_gamma(session_factory, billing=None, substrate=None) -> int:
         _ticks["n"] += 1
         if _ticks["n"] % STATUS_EVERY_TICKS == 1:
             try:
-                status = read_status(substrate, chain["head"], netuid, services[0])
+                status = read_status(substrate, chain["head"], netuid, services)
                 _check_owner(status, netuid)
+                if status.get("service_url") and status["service_hotkey"] != services[0]:
+                    # Customers are told to spend at our first service hotkey;
+                    # the chain only takes spends at a listed one.
+                    gamma_app._alert_once(f"listed-elsewhere:{status['service_hotkey']}", (
+                        f"Gamma: on subnet {netuid} our service is listed under {status['service_hotkey']}, but "
+                        f"customers are told to spend at {services[0]}, which has no listing: the chain refuses "
+                        "those spends. Put the listed hotkey first in GREENCOMPUTE_GAMMA_SERVICE_HOTKEYS (or in "
+                        "the code's default), or have the owner list the other hotkey too."
+                    ))
                 status.update({"netuid": netuid, "checked_block": block,
                                "checked_at": datetime.now(UTC).isoformat(timespec="seconds")})
                 _kv_set(session_factory, gamma_app.CHAIN_STATUS_KEY, json.dumps(status))
