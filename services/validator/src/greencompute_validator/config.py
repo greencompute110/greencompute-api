@@ -55,6 +55,18 @@ class Settings(BaseModel):
     bittensor_netuid: int = 16
     bittensor_wallet_path: str | None = None
     metagraph_sync_interval_seconds: float = Field(default=60.0, ge=5.0)
+    # --- GPU capacity on chain (domain/capacity.py) ---
+    # Each epoch the validator reads every miner's capacity commitment,
+    # audits it against the machines and contracts it knows, and puts the
+    # result in the audit report and on chain. Reading only; on by default.
+    # Off: no commitments are read and the report is exactly as before.
+    capacity_audit_enabled: bool = True
+    # KILL-SWITCH, default OFF: whether weights follow the audit. Off, the
+    # audit only SAYS what weights by audited capacity would be
+    # (`capacity_audit.weights`, a dry run) and weights are set from the
+    # scorecards exactly as before. Turning it on moves emission between
+    # miners: the subnet owner's decision.
+    weights_from_capacity_audit: bool = False
     # --- Platform-managed provider wallets ---
     # KILL-SWITCH, default OFF. When false the validator never generates a
     # keypair, never burns a provider's TAO and never moves alpha, so the
@@ -120,6 +132,9 @@ settings = Settings(
     bittensor_netuid=_int("GREENCOMPUTE_BITTENSOR_NETUID", "BITTENSOR_NETUID", 16),
     bittensor_wallet_path=_env("GREENCOMPUTE_BITTENSOR_WALLET_PATH", "BITTENSOR_WALLET_PATH") or None,
     metagraph_sync_interval_seconds=_float("GREENCOMPUTE_BITTENSOR_METAGRAPH_SYNC_INTERVAL", "BITTENSOR_METAGRAPH_SYNC_INTERVAL", 60.0),
+    capacity_audit_enabled=_bool("GREENCOMPUTE_CAPACITY_AUDIT_ENABLED", "CAPACITY_AUDIT_ENABLED", True),
+    weights_from_capacity_audit=_bool(
+        "GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT", "WEIGHTS_FROM_CAPACITY_AUDIT", False),
     managed_wallets_enabled=_bool("GREENCOMPUTE_MANAGED_WALLETS_ENABLED", "MANAGED_WALLETS_ENABLED", False),
     managed_wallet_tick_interval_seconds=_float("GREENCOMPUTE_MANAGED_WALLET_TICK_INTERVAL_SECONDS", "MANAGED_WALLET_TICK_INTERVAL_SECONDS", 300.0),
     target_rpm_per_replica=_float("GREENCOMPUTE_FLUX_TARGET_RPM_PER_REPLICA", "FLUX_TARGET_RPM_PER_REPLICA", 30.0),

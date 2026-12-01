@@ -904,6 +904,28 @@ def get_audit_commitment(epoch_id: str) -> dict:
     }
 
 
+@router.get("/validator/v1/capacity-audit")
+def get_capacity_audit() -> dict:
+    """Public — the latest audit of the GPU capacity miners wrote on chain:
+    per miner what it committed (`gc1`), what we could check it against,
+    what is verified and the verdict, and what weights by audited capacity
+    would be (`weights`; `weights_in_use` says whether they are). It is part
+    of that epoch's signed audit report, whose SHA256 is on chain: fetch
+    /validator/v1/audit/reports/{epoch_id} to check it."""
+    report = service.repository.latest_capacity_audit()
+    if report is None:
+        raise HTTPException(status_code=404, detail="no capacity audit yet")
+    return {
+        "epoch_id": report.epoch_id,
+        "netuid": report.netuid,
+        "report_sha256": report.report_sha256,
+        "signer_hotkey": report.signer_hotkey,
+        "chain_commitment_tx": report.chain_commitment_tx,
+        "created_at": report.created_at.isoformat() if report.created_at else None,
+        "capacity_audit": report.report_json["capacity_audit"],
+    }
+
+
 @router.get("/validator/v1/audit/hotkey.pub")
 def get_audit_hotkey() -> dict:
     """Public — the validator's SS58 hotkey address. Auditors use this to

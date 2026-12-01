@@ -107,6 +107,7 @@ from sqlalchemy import func, select
 
 from greencompute_persistence import session_scope
 from greencompute_persistence.orm import (
+    AuditReportORM,
     ContractORM,
     ContractPaymentORM,
     CryptoInvoiceORM,
@@ -312,6 +313,8 @@ def _gpu(model: str | None) -> tuple[str, str]:
 def _farmer_out(row: FarmerORM) -> dict:
     return {
         "farmer_id": row.farmer_id, "name": row.name, "public_label": row.public_label,
+        # The provider's own miner hotkey on the subnet, or None.
+        "hotkey": row.hotkey,
         "terms": _terms(row.terms), "notes": row.notes or "",
         "archived": row.archived_at is not None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -374,16 +377,47 @@ def _clean(text, field: str, limit: int, *, required: bool = True) -> str:
     return value
 
 
-def create_farmer(session_factory, *, name, public_label=None, terms=None, notes=None) -> dict:
+def _miner_hotkey(value) -> str | None:
+    """A provider's miner hotkey as the chain writes it; None for empty
+    (none, or taken off)."""
+    from greencompute_gateway.infrastructure.wallet_signatures import InvalidAddress, normalize_address
+
+    if value is not None and not isinstance(value, str):
+        raise ReportError("hotkey must be a Bittensor address (or empty to remove it)")
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        return normalize_address("bittensor", text)
+    except InvalidAddress:
+        raise ReportError("hotkey must be a Bittensor address (or empty to remove it)") from None
+
+
+def _hotkey_taken(session, hotkey: str | None, farmer_id: str | None) -> None:
+    """A hotkey is one provider's: its commitment is audited against that
+    provider's machines and contracts alone."""
+    if not hotkey:
+        return
+    query = select(FarmerORM.public_label).where(FarmerORM.hotkey == hotkey)
+    if farmer_id is not None:
+        query = query.where(FarmerORM.farmer_id != farmer_id)
+    other = session.scalar(query)
+    if other:
+        raise ReportError(f"that hotkey is already {other}'s")
+
+
+def create_farmer(session_factory, *, name, public_label=None, terms=None, notes=None, hotkey=None) -> dict:
     name = _clean(name, "name", 128)
+    hotkey = _miner_hotkey(hotkey)
     with session_scope(session_factory) as session:
         label = _clean(public_label, "public_label", 64, required=False) or _next_label(session)
         clash = session.scalar(select(FarmerORM.farmer_id).where(
             (FarmerORM.name == name) | (FarmerORM.public_label == label)))
         if clash:
             raise ReportError("another farmer already has that name or public label")
-        row = FarmerORM(farmer_id=str(uuid4()), name=name, public_label=label, terms=_check_terms(terms),
-                        notes=str(notes or "")[:4000] or None, created_at=_now())
+        _hotkey_taken(session, hotkey, None)
+        row = FarmerORM(farmer_id=str(uuid4()), name=name, public_label=label, hotkey=hotkey,
+                        terms=_check_terms(terms), notes=str(notes or "")[:4000] or None, created_at=_now())
         session.add(row)
         session.flush()
         out = _farmer_out(row)
@@ -407,6 +441,9 @@ def update_farmer(session_factory, farmer_id: str, changes: dict) -> dict | None
                 row.terms = _check_terms({**_terms(row.terms), **value})  # a term left out keeps its value
             elif key == "notes":
                 row.notes = str(value or "")[:4000] or None
+            elif key == "hotkey":
+                row.hotkey = _miner_hotkey(value)
+                _hotkey_taken(session, row.hotkey, farmer_id)
             elif key == "archived":
                 if not isinstance(value, bool):
                     raise ReportError("archived must be true or false")
@@ -1507,6 +1544,66 @@ def _farmer_payments(session_factory, since: datetime, before: date | None = Non
             "months": [{"month": m, "usd": _usd(int(c or 0))} for m, c in rows]}
 
 
+# --- GPU capacity on chain ----------------------------------------------------------------
+
+
+def latest_capacity_audit(session_factory, *, scan: int = 3) -> dict | None:
+    """The newest capacity audit the validator published: what each miner
+    hotkey wrote on chain about its GPUs (`gc1`), against what the validator
+    could check (services/validator domain/capacity.py). It is part of that
+    epoch's signed audit report, whose SHA256 is on chain; read from the
+    report's row, never from the chain. Only the last few epochs are looked
+    at: one whose audit couldn't be made has none, and the one before it
+    still stands. None before the first."""
+    with session_scope(session_factory) as session:
+        rows = session.scalars(
+            select(AuditReportORM).where(AuditReportORM.netuid == g.netuid())
+            .order_by(AuditReportORM.epoch_end_block.desc()).limit(scan)
+        ).all()
+        for row in rows:
+            audit = row.report_json.get("capacity_audit") if isinstance(row.report_json, dict) else None
+            if isinstance(audit, dict):
+                return {"epoch_id": row.epoch_id, "report_sha256": row.report_sha256,
+                        "validator_hotkey": row.signer_hotkey or None,
+                        "chain_commitment_tx": row.chain_commitment_tx, "audit": audit}
+    return None
+
+
+def _on_chain(latest: dict | None) -> dict | None:
+    """What the public report says of it, once a miner has written a
+    commitment: per miner the provider's label, its hotkey and uid, what it
+    committed, what of that is verified, and the verdict. What a miner wrote
+    is public on chain, so it is given exactly, whatever `gpu_detail` is;
+    but only that and the audit's answer to it: never the evidence (our
+    machines and contracts), a name or a machine."""
+    audit = (latest or {}).get("audit") or {}
+    everyone = [m for m in audit.get("miners") or [] if isinstance(m, dict)]
+    # Only the network's own miners (the providers' and ours) are listed. A
+    # hotkey we know nothing of can write any figure on chain; it is counted
+    # (`unlinked`), and is in the full audit report, but it is not given a
+    # row on our page.
+    miners = [m for m in everyone if m.get("provider")]
+    if not any(m.get("commitment") for m in miners):
+        return None
+    return {
+        "epoch_id": latest["epoch_id"],
+        "report_sha256": latest["report_sha256"],
+        "validator_hotkey": latest["validator_hotkey"],
+        "audited_block": audit.get("block"),
+        "audited_at": audit.get("audited_at"),
+        "unlinked": sum(1 for m in everyone if not m.get("provider") and m.get("commitment")),
+        "miners": [{
+            "provider": m.get("provider"),
+            "hotkey": m.get("hotkey"),
+            "uid": m.get("uid"),
+            "committed": m.get("committed") or {"od": {}, "ct": {}},
+            "verified": m.get("verified") or {"od": {}, "ct": {}},
+            "verdict": m.get("verdict"),
+            "commitment_block": (m.get("commitment") or {}).get("block"),
+        } for m in miners],
+    }
+
+
 # --- the report ---------------------------------------------------------------------
 
 
@@ -1571,6 +1668,17 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
             for row in out["revenue"]["periods"]:
                 row.pop("compute_usd", None)
                 row.pop("gpu_hours", None)
+    # GPU capacity on chain: the validator's latest audit of what miners
+    # committed. Staff get all of it (the evidence too); the public gets
+    # what is on chain and the verdicts, once there is a commitment.
+    capacity_audit = latest_capacity_audit(session_factory)
+    if admin:
+        if capacity_audit:
+            out["capacity_audit"] = capacity_audit
+    else:
+        on_chain = _on_chain(capacity_audit)
+        if on_chain:
+            out["on_chain"] = on_chain
     if admin:
         out["farmer_payments"] = _farmer_payments(session_factory, _since(settings))
     elif settings["show_farmer_payments"]:
@@ -1582,7 +1690,9 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
     return out
 
 
-CAPACITY_KEYS = ("generated_at", "netuid", "gpus")
+# `on_chain` (what miners committed on chain and the validator's audit of it)
+# is only there once a miner has written a commitment.
+CAPACITY_KEYS = ("generated_at", "netuid", "gpus", "on_chain")
 REVENUE_KEYS = ("generated_at", "netuid", "since", "period", "revenue", "buybacks", "contracts", "farmer_payments")
 
 
@@ -1590,7 +1700,7 @@ def capacity_part(public: dict, settings: dict) -> dict:
     """The network report page, from the public build: the GPUs and who
     supplies them, and nothing about money. `revenue_published` says whether
     the revenue page is public too, for a link to it."""
-    return {**{k: public[k] for k in CAPACITY_KEYS}, "published": bool(settings["published"]),
+    return {**{k: public[k] for k in CAPACITY_KEYS if k in public}, "published": bool(settings["published"]),
             "revenue_published": bool(settings["revenue_published"])}
 
 

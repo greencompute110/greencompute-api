@@ -23,6 +23,7 @@ from greencompute_protocol import (
     WeightSnapshot,
 )
 from greencompute_validator.config import settings as validator_settings
+from greencompute_validator.domain import capacity as capacity_codec
 from greencompute_validator.domain.chain import BittensorChainClient
 from greencompute_validator.domain.demand import (
     DemandCollector,
@@ -131,6 +132,13 @@ class ValidatorService:
         # a broken miner (bad driver, OOM, missing weights, etc) doesn't burn
         # an infinite respawn loop.
         self._replica_cooldown_until: dict[tuple[str, str], "datetime"] = {}
+
+        # GPU capacity on chain (domain/capacity.py): the audit of the epoch
+        # being closed, kept so that the weights (when they follow it) and
+        # the audit report use one reading of the chain; and the epochs
+        # whose weights did follow it.
+        self._capacity_audits: dict[str, dict | None] = {}
+        self._capacity_weights_used: set[str] = set()
 
         # Bittensor chain (lazy — only connects when enabled)
         self.metagraph = MetagraphCache()
@@ -262,6 +270,13 @@ class ValidatorService:
             hotkey: scorecard.final_score
             for hotkey, scorecard in sorted(scorecards.items())
         }
+        # KILL-SWITCH, off by default: weights by audited capacity. Off, this
+        # block does nothing and weights are the scorecards', as always.
+        capacity_weights: dict[str, float] | None = None
+        if validator_settings.weights_from_capacity_audit:
+            capacity_weights = self._capacity_audit_weights(epoch_id, netuid)
+            if capacity_weights:
+                weights = capacity_weights
         snapshot = WeightSnapshot(netuid=netuid, weights=weights)
         saved = self.repository.save_snapshot(snapshot)
         self.bus.publish(
@@ -294,7 +309,10 @@ class ValidatorService:
         )
         if self._chain and validator_settings.bittensor_enabled:
             try:
-                commit = self._commit_weights_to_chain(scorecards)
+                if capacity_weights:
+                    commit = self._commit_weight_map_to_chain(capacity_weights)
+                else:
+                    commit = self._commit_weights_to_chain(scorecards)
                 logger.info("[chain publish] _commit_weights_to_chain returned ok=%s", commit is not None)
             except Exception:
                 logger.exception("failed to commit weights to chain")
@@ -335,6 +353,87 @@ class ValidatorService:
         logger.info("[chain commit] set_weights returned ok=%s", commit is not None)
         self.metrics.increment("chain.weights.committed")
         return commit
+
+    def _commit_weight_map_to_chain(self, weights: dict[str, float]) -> ChainWeightCommit | None:
+        """set_weights from a hotkey -> weight map (weights by audited
+        capacity). Only reached with GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT
+        on; the scorecard path above is untouched."""
+        if not self._chain:
+            return None
+        uids: list[int] = []
+        values: list[float] = []
+        for hotkey, weight in sorted(weights.items()):
+            uid = self.metagraph.hotkey_to_uid(hotkey)
+            if uid is None:
+                logger.warning("hotkey not in metagraph, skipping weight")
+                continue
+            uids.append(uid)
+            values.append(float(weight))
+        if not uids:
+            logger.warning("no valid uids for set_weights — bailing")
+            return None
+        logger.info("[chain commit] calling set_weights for %s uids (by audited capacity)", len(uids))
+        commit = self._chain.set_weights(uids, values)
+        self.metrics.increment("chain.weights.committed")
+        return commit
+
+    # --- GPU capacity on chain: commitments and their audit ---
+
+    def build_capacity_audit(self, netuid: int | None = None) -> dict | None:
+        """Read every commitment on the netuid and audit the miners' capacity
+        against the machines and contracts we know (domain/capacity.py).
+        None when it is switched off, there is no chain, or anything in it
+        failed: weights and the audit report must never wait on this."""
+        if not validator_settings.capacity_audit_enabled or not self._chain:
+            return None
+        try:
+            from greencompute_protocol import GPU_RATE_CENTS_PER_HOUR
+            from greencompute_validator.infrastructure.capacity_evidence import load_evidence
+
+            block, commitments = self._chain.read_commitments()
+            evidence = load_evidence(
+                self.repository.session_factory, whitelist_enabled=validator_settings.whitelist_enabled)
+            return capacity_codec.audit_capacity(
+                netuid=netuid if netuid is not None else self._chain.netuid,
+                block=block,
+                commitments=commitments,
+                uids={entry.hotkey: entry.uid for entry in self.metagraph.list_entries()},
+                # The operator's own miner is a provider too, under our own
+                # name: its machines are evidence, so what it commits is
+                # judged like anyone's.
+                providers={**{hotkey: capacity_codec.OPERATOR_LABEL for hotkey in evidence["operators"]},
+                           **evidence["providers"]},
+                operators=evidence["operators"],
+                evidence_od=evidence["od"],
+                evidence_ct=evidence["ct"],
+                prices=dict(GPU_RATE_CENTS_PER_HOUR),
+                contract_rates=evidence["contract_rates"],
+            )
+        except Exception:
+            logger.exception("capacity audit failed; this epoch goes without it")
+            return None
+
+    def capacity_audit_for_epoch(self, epoch_id: str, netuid: int | None = None) -> dict | None:
+        """The epoch's capacity audit, read from the chain once: the weights
+        (when they follow it) and the audit report share it."""
+        if epoch_id not in self._capacity_audits:
+            self._capacity_audits[epoch_id] = self.build_capacity_audit(netuid)
+            for old in list(self._capacity_audits)[:-8]:  # the last few epochs are plenty
+                self._capacity_audits.pop(old, None)
+                self._capacity_weights_used.discard(old)
+        return self._capacity_audits[epoch_id]
+
+    def _capacity_audit_weights(self, epoch_id: str | None, netuid: int | None) -> dict[str, float] | None:
+        """Weights by audited capacity for this publish, or None to keep the
+        scorecards' (no audit this epoch, or nobody has verified capacity)."""
+        audit = self.capacity_audit_for_epoch(epoch_id, netuid) if epoch_id else self.build_capacity_audit(netuid)
+        weights = (audit or {}).get("weights") or {}
+        if not weights:
+            logger.warning("weights by audited capacity are on, but the audit has none: using the scorecards")
+            return None
+        if epoch_id:
+            self._capacity_weights_used.add(epoch_id)
+        return {hotkey: float(weight) for hotkey, weight in sorted(weights.items())}
 
     # --- Audit (Chutes-style per-epoch signed reports) ---
 
@@ -461,6 +560,14 @@ class ValidatorService:
             ),
         }
 
+        # GPU capacity on chain: what each miner committed against what we
+        # can check. Inside the report, so it is hashed, signed and anchored
+        # with the rest. Left out when it couldn't be made this epoch.
+        capacity_audit = self.capacity_audit_for_epoch(epoch_id, netuid)
+        if capacity_audit is not None:
+            capacity_audit = {**capacity_audit, "weights_in_use": epoch_id in self._capacity_weights_used}
+            report_json["capacity_audit"] = capacity_audit
+
         canonical = json.dumps(report_json, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         report_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -496,8 +603,27 @@ class ValidatorService:
         # Anchor hash on-chain via Commitments.set_commitment
         chain_tx: str | None = None
         if self._chain and validator_settings.bittensor_enabled:
+            # Once a miner has written a commitment, the audit's result goes
+            # on chain too, as text after the hash (`gca1`, one or two
+            # fields). The hash stays the first field. Until then, and
+            # whenever the summary can't be written, the hash alone, as before.
+            summary: list[bytes] = []
+            if capacity_audit is not None and capacity_codec.has_commitment(capacity_audit):
+                try:
+                    summary = [part.encode("ascii") for part in capacity_codec.build_summary(
+                        epoch_id, capacity_audit["block"], capacity_audit["miners"])]
+                except Exception:
+                    logger.exception("failed to write the capacity summary for epoch %s", epoch_id)
+                    summary = []
             try:
-                chain_tx = self._chain.set_commitment(bytes.fromhex(report_sha256))
+                if summary:
+                    chain_tx = self._chain.set_commitment(bytes.fromhex(report_sha256), extra_fields=summary)
+                    if chain_tx is None:
+                        logger.warning("anchoring %s with the capacity summary failed; anchoring the hash alone",
+                                       epoch_id)
+                        chain_tx = self._chain.set_commitment(bytes.fromhex(report_sha256))
+                else:
+                    chain_tx = self._chain.set_commitment(bytes.fromhex(report_sha256))
             except Exception:
                 logger.exception("failed to anchor audit report %s on-chain", epoch_id)
 

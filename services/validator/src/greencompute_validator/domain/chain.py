@@ -40,6 +40,28 @@ def _load_keypair_from_wallet_file(wallet_path: str) -> Keypair:
     return Keypair.create_from_seed(seed)
 
 
+def commitments_from_query(rows) -> dict[str, dict]:
+    """`Commitments.CommitmentOf` rows of one netuid (pairs of hotkey and
+    value, as `query_map` gives them) as {hotkey: {"block", "fields"}}. A
+    row that isn't shaped like a commitment is left out."""
+    from greencompute_validator.domain.capacity import decode_fields
+
+    out: dict[str, dict] = {}
+    for key, value in rows or []:
+        hotkey = getattr(key, "value", key)
+        info = getattr(value, "value", value)
+        if isinstance(hotkey, (list, tuple)) and hotkey:
+            hotkey = hotkey[-1]  # (netuid, hotkey) on clients that return the full key
+        if not isinstance(info, dict) or not hotkey:
+            continue
+        try:
+            block = int(info["block"]) if info.get("block") is not None else None
+        except (TypeError, ValueError):
+            block = None
+        out[str(hotkey)] = {"block": block, "fields": decode_fields(info.get("info"))}
+    return out
+
+
 def _restore_logging() -> None:
     """Re-attach our handler after bittensor wipes the root logger."""
     for noisy in ("bittensor", "urllib3", "websocket", "substrateinterface"):
@@ -179,18 +201,53 @@ class BittensorChainClient:
             logger.exception("failed to fetch current block number")
             return None
 
+    def read_commitments(self) -> tuple[int, dict[str, dict]]:
+        """Every commitment on our netuid at one finalized block:
+        (that block, {hotkey: {"block": the block it was written at,
+        "fields": its fields as bytes, in order}}). Miners' capacity
+        commitments, our own audit hash, anything else: the caller tells
+        them apart (domain/capacity.py). Reads only. Raises when the chain
+        can't be read: the caller skips the capacity audit for the epoch."""
+        substrate = SubstrateInterface(
+            url=self._resolve_endpoint(),
+            ss58_format=42,
+            type_registry_preset="substrate-node-template",
+            auto_reconnect=True,
+        )
+        try:
+            head = substrate.get_chain_finalised_head()
+            block = int(substrate.get_block_number(head))
+            rows = substrate.query_map(
+                "Commitments", "CommitmentOf", [self.netuid], block_hash=head, page_size=500)
+            return block, commitments_from_query(rows)
+        finally:
+            try:
+                substrate.close()
+            except Exception:  # noqa: BLE001 - nothing to do about a failed close
+                pass
+
     def set_commitment(
         self,
         commitment_bytes: bytes,
         wallet_name: str = "default",
         hotkey_name: str = "default",
+        extra_fields: list[bytes] | None = None,
     ) -> str | None:
         """Anchor a hash (SHA256 of our audit report JSON) on-chain for this
         netuid via the `Commitments.set_commitment` pallet. Called once per
         epoch by `generate_audit_report`. Returns tx_hash on success, None on
-        failure. Input must be ≤ 128 bytes (substrate pallet cap)."""
+        failure. Input must be ≤ 128 bytes (substrate pallet cap).
+
+        `extra_fields`: more Raw fields after the hash (the capacity audit's
+        `gca1` text, in one or two fields; the pallet takes 3 fields in
+        all). The hash stays the first field, so readers of it are not
+        affected. With them the extrinsic's own result is checked, and a
+        refused one returns None: the caller then anchors the hash alone."""
         if len(commitment_bytes) > 128:
             raise ValueError(f"commitment exceeds 128-byte cap: {len(commitment_bytes)}")
+        extra_fields = [bytes(f) for f in (extra_fields or []) if f]
+        if len(extra_fields) > 2 or any(len(f) > 128 for f in extra_fields):
+            raise ValueError("at most 2 extra fields of at most 128 bytes each")
         try:
             substrate = SubstrateInterface(
                 url=self._resolve_endpoint(),
@@ -212,18 +269,27 @@ class BittensorChainClient:
             # Use Raw64 variant — most compatible across bittensor chain forks.
             # Fallback to Raw32 if the chain's metadata only supports that tag.
             raw_tag = f"Raw{max(32, ((len(commitment_bytes) + 31) // 32) * 32)}"
+            # One list inside the list: the pallet's `fields` is a bounded
+            # vector wrapped in a one-element tuple. A Raw field's tag is its
+            # exact length (Raw48 holds 48 bytes).
+            fields = [{raw_tag: hex_payload}, *({f"Raw{len(f)}": "0x" + f.hex()} for f in extra_fields)]
             call = substrate.compose_call(
                 call_module="Commitments",
                 call_function="set_commitment",
                 call_params={
                     "netuid": self.netuid,
-                    "info": {"fields": [[{raw_tag: hex_payload}]]},
+                    "info": {"fields": [fields]},
                 },
             )
             extrinsic = substrate.create_signed_extrinsic(call=call, keypair=keypair)
             receipt = substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
             tx_hash = receipt.extrinsic_hash if hasattr(receipt, "extrinsic_hash") else str(receipt)
-            logger.info("set_commitment tx submitted: %s (%d bytes)", tx_hash, len(commitment_bytes))
+            if extra_fields and getattr(receipt, "is_success", True) is False:
+                logger.error("set_commitment with %d extra field(s) was refused by the chain: %s",
+                             len(extra_fields), getattr(receipt, "error_message", None))
+                return None
+            logger.info("set_commitment tx submitted: %s (%d bytes, %d extra field(s))",
+                        tx_hash, len(commitment_bytes), len(extra_fields))
             return tx_hash
         except Exception:
             logger.exception("failed to submit set_commitment on netuid=%d", self.netuid)

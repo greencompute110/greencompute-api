@@ -1014,6 +1014,19 @@ class ValidatorRepository:
             row = session.get(AuditReportORM, epoch_id)
             return self._audit_report_from_orm(row) if row else None
 
+    def latest_capacity_audit(self, netuid: int | None = None, scan: int = 5) -> AuditReport | None:
+        """The newest audit report that holds a capacity audit. Only the
+        last few are looked at: an epoch whose audit couldn't be made has
+        none, and the one before it still stands."""
+        with session_scope(self.session_factory) as session:
+            stmt = select(AuditReportORM).order_by(AuditReportORM.epoch_end_block.desc()).limit(scan)
+            if netuid is not None:
+                stmt = stmt.where(AuditReportORM.netuid == netuid)
+            for row in session.scalars(stmt).all():
+                if isinstance(row.report_json, dict) and row.report_json.get("capacity_audit"):
+                    return self._audit_report_from_orm(row)
+        return None
+
     def list_audit_reports(self, limit: int = 100, offset: int = 0) -> list[AuditReport]:
         with session_scope(self.session_factory) as session:
             rows = session.scalars(

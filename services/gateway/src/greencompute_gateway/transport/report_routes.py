@@ -66,8 +66,12 @@ _PUBLIC_HEADERS = {"Access-Control-Allow-Origin": "*", "Cache-Control": "public,
 def network_report() -> JSONResponse:
     """Subnet 110's GPUs: what the network has, on demand and under
     contract, by type and by provider (under anonymous labels, with each
-    one's share of capacity). Revenue and buybacks are a report of their
-    own: `GET /platform/revenue`. Refreshed every minute."""
+    one's share of capacity). Once providers' miner hotkeys have written
+    their capacity on chain, `on_chain` gives per miner what it committed
+    (`od` on demand, `ct` under contract), what the validator verified of
+    it and its verdict, from the signed audit report whose SHA256
+    (`report_sha256`) is on chain. Revenue and buybacks are a report of
+    their own: `GET /platform/revenue`. Refreshed every minute."""
     value = report.public_report(_sf())
     if value is None:
         raise coded(404, "not_found", "the network report isn't published yet")
@@ -139,7 +143,7 @@ def admin_create_farmer(
 ) -> dict:
     _admin(authorization, x_api_key)
     return _call(report.create_farmer, _sf(), name=payload.get("name"), public_label=payload.get("public_label"),
-                 terms=payload.get("terms"), notes=payload.get("notes"))
+                 terms=payload.get("terms"), notes=payload.get("notes"), hotkey=payload.get("hotkey"))
 
 
 @router.patch("/platform/admin/farmers/{farmer_id}", include_in_schema=False)

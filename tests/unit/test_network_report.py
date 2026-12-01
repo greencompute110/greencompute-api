@@ -448,6 +448,28 @@ def test_gpus_by_type_and_by_farmer(env):
     assert listed == {"node-a1": True, "node-a2": False, "node-b1": False, "node-old": False}
 
 
+def test_a_farmers_miner_hotkey_is_set_through_the_staff_routes(env):
+    """A provider's own miner hotkey on the subnet (its proxy miner): the
+    hotkey whose on-chain capacity commitment the validator audits against
+    that provider's machines and contracts."""
+    hotkey = "5D53sX6AwAzXUB24G85Ch35hYr5rCpXjYFWpFTe4uzBb75sL"
+    status, made = call("POST", "/platform/admin/farmers", {"name": "Acme", "hotkey": hotkey}, key="gk_admin")
+    assert status == 200 and made["hotkey"] == hotkey
+    status, plain = call("POST", "/platform/admin/farmers", {"name": "Plain"}, key="gk_admin")
+    assert status == 200 and plain["hotkey"] is None
+    # One provider's only, and a real address.
+    status, body = call("POST", "/platform/admin/farmers", {"name": "Copy", "hotkey": hotkey}, key="gk_admin")
+    assert status == 400 and "already Farmer A's" in body["error"]["message"]
+    status, body = call("PATCH", f"/platform/admin/farmers/{plain['farmer_id']}", {"hotkey": "nope"}, key="gk_admin")
+    assert status == 400 and "Bittensor address" in body["error"]["message"]
+    status, cleared = call("PATCH", f"/platform/admin/farmers/{made['farmer_id']}", {"hotkey": ""}, key="gk_admin")
+    assert status == 200 and cleared["hotkey"] is None
+    status, body = call("GET", "/platform/admin/report", key="gk_admin")
+    assert {f["name"]: f["hotkey"] for f in body["farmers"]} == {"Acme": None, "Plain": None}
+    # No capacity audit yet: the report has no such part, for staff or for the public.
+    assert "capacity_audit" not in body["report"] and "on_chain" not in body["preview"]
+
+
 def test_farmers_labels_terms_and_changes(env):
     first = report.create_farmer(env.sf, name="  Acme   Hosting ", terms={"revenue_share_pct": 70})
     assert first["name"] == "Acme Hosting" and first["terms"]["revenue_share_pct"] == 70.0

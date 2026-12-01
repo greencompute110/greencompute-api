@@ -1144,6 +1144,11 @@ class FarmerORM(Base):
     farmer_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True)
     public_label: Mapped[str] = mapped_column(String(64), unique=True)
+    # The provider's own miner hotkey on the subnet (its "proxy miner"): the
+    # hotkey that writes its GPU capacity on chain, which the validator
+    # audits against this provider's machines and contracts. None until it
+    # has one. Nobody at Green Compute holds its key.
+    hotkey: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     # {"usd_per_gpu_hour": 0.25, "revenue_share_pct": 70, "monthly_fee_usd": 0}:
     # what a monthly statement owes; any may be absent.
     terms: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
