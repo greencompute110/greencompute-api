@@ -6,8 +6,9 @@
   public spec.
 - GET /platform/admin/notice/email: how many accounts the notice would be
   emailed to, and the last send. POST: {"test_to": "<an account's email>"}
-  sends one test; {"send": true} emails every account once ({"again": true}
-  to repeat a text already sent this week).
+  sends one test; {"send": true} emails every account once, carrying on
+  with whoever a previous send didn't reach ({"limit": n} for at most n
+  accounts in this run; {"again": true} to repeat a text everyone has).
 """
 from __future__ import annotations
 
@@ -86,7 +87,8 @@ def admin_notice_email(
         if payload.get("test_to"):
             return site_notice.send_test(sf, payload["test_to"])
         if payload.get("send") is True:
-            return site_notice.start_email(sf, by=getattr(key, "key_id", None), again=payload.get("again") is True)
+            return site_notice.start_email(sf, by=getattr(key, "key_id", None), again=payload.get("again") is True,
+                                           limit=payload.get("limit"))
     except site_notice.NoticeError as exc:
         raise coded(400, "invalid_request", str(exc)) from exc
     raise coded(400, "invalid_request", 'send {"test_to": "<email>"} or {"send": true}')

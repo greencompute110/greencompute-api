@@ -243,3 +243,37 @@ def test_the_email_routes_are_staff_only_and_need_the_mail_secret(env, monkeypat
     status, body = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
     assert status == 400 and "isn't configured" in body["error"]["message"]
     assert call("POST", "/platform/admin/notice/email", {}, key="gk_admin")[0] == 400
+
+
+def test_a_send_can_be_limited_to_so_many_accounts_a_run(env, monkeypatch):
+    """With a daily quota at the mail service, a send takes only part of it:
+    so many accounts now, the rest in later runs, nobody twice."""
+    import time
+
+    _users(env.sf)
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    posted = []
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or ("sent", None))
+    total = len(site_notice.recipients(env.sf))
+    assert total >= 4
+
+    def run(body):
+        status, _ = call("POST", "/platform/admin/notice/email", body, key="gk_admin")
+        assert status == 200
+        for _ in range(300):
+            last = site_notice.email_status(env.sf)["last"]
+            if last["finished_at"]:
+                return last
+            time.sleep(0.01)
+        raise AssertionError("the send did not stop")
+
+    last = run({"send": True, "limit": 2})
+    assert (last["sent"], last["failed"], len(posted)) == (2, total - 2, 2)
+    last = run({"send": True, "limit": 1})
+    assert (last["sent"], len(posted)) == (3, 3)
+    last = run({"send": True})
+    assert (last["sent"], last["failed"], len(posted)) == (total, 0, total)
+    assert len({e["to"] for e in posted}) == total  # nobody twice
+    for bad in (0, -1, "ten", True, 1.5):
+        assert call("POST", "/platform/admin/notice/email", {"send": True, "limit": bad}, key="gk_admin")[0] == 400, bad

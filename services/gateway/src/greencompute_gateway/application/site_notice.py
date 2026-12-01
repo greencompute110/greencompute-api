@@ -208,7 +208,7 @@ def send_test(session_factory, to: str) -> dict:
     return {"sent": outcome == "sent", "reason": why}
 
 
-def start_email(session_factory, *, by: str | None = None, again: bool = False) -> dict:
+def start_email(session_factory, *, by: str | None = None, again: bool = False, limit: int | None = None) -> dict:
     """Send the notice's text to every account, once. Returns the campaign;
     the sending runs in the background (`email_status` shows its progress).
 
@@ -216,7 +216,14 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False) 
     the mail service's quota, the gateway restarted, or some sends failed)
     is carried on: only the accounts not written to yet get it, so nobody
     gets it twice. Refused while one is running, and, once a text has
-    reached everyone, for that text again within a week unless `again`."""
+    reached everyone, for that text again within a week unless `again`.
+
+    `limit`: write to at most this many accounts in this run, oldest
+    accounts first; the rest wait for the next run. For a mail service with
+    a daily quota, so a send leaves room for the emails customers need
+    (password resets, payment and low-credit notices)."""
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100_000):
+        raise NoticeError("limit must be a whole number of accounts, 1 or more")
     text = get(session_factory)["text"]
     if not email_status(session_factory)["configured"]:
         raise NoticeError("email isn't configured on this server")
@@ -245,10 +252,12 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False) 
                      "round": 1, "paused": None, "total": 0, "sent": 0, "failed": 0, "sent_ids": []}
         state["total"] = len(people)
         _save_state(session_factory, state)
+        already = set(state.get("sent_ids") or [])
+        this_run = [p for p in people if p["user_id"] not in already][:limit]
     except Exception:
         _running.release()
         raise
-    threading.Thread(target=_run_email, args=(session_factory, state, people), daemon=True,
+    threading.Thread(target=_run_email, args=(session_factory, state, people, this_run), daemon=True,
                      name="site-notice-email").start()
     return {k: v for k, v in state.items() if k != "sent_ids"}
 
@@ -274,8 +283,9 @@ def _deliver(state: dict, person: dict) -> tuple[bool, str | None]:
     return outcome in ("sent", "duplicate"), why
 
 
-def _run_email(session_factory, state: dict, people: list[dict]) -> None:
-    """The sending itself. Progress is saved every ten, so a restart of the
+def _run_email(session_factory, state: dict, people: list[dict], this_run: list[dict] | None = None) -> None:
+    """The sending itself, to `this_run` (everyone still without it, or
+    the first so many of them). Progress is saved every ten, so a restart of the
     gateway loses at most those; the website refuses a repeated event id for
     a day, which covers them. When the mail service refuses several accounts
     in a row it has stopped taking our emails: the send pauses there
@@ -283,7 +293,7 @@ def _run_email(session_factory, state: dict, people: list[dict]) -> None:
     try:
         done = set(state.get("sent_ids") or [])
         failed, in_a_row, paused = 0, 0, None
-        for index, person in enumerate(people):
+        for index, person in enumerate(people if this_run is None else this_run):
             if person["user_id"] in done:
                 continue
             delivered, why = _deliver(state, person)
