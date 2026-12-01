@@ -85,7 +85,7 @@ def test_the_notice_is_emailed_once_to_every_real_account(env, monkeypatch):
     monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
     monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
     posted = []
-    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or True)
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or "sent")
 
     status, body = call("GET", "/platform/admin/notice/email", key="gk_admin")
     assert status == 200 and body["recipients"] == total and body["last"] is None and body["configured"] is True
@@ -139,9 +139,11 @@ def test_a_send_that_stopped_part_way_is_carried_on_not_started_over(env, monkey
         "started_at": "2026-12-01T10:00:00+00:00", "finished_at": None, "total": len(people), "sent": 1,
         "failed": 0, "sent_ids": [people[0]["user_id"]]})
     posted = []
-    # One address can't be delivered: it is counted as failed, the rest still go.
-    monkeypatch.setattr(site_notice, "_post",
-                        lambda event: posted.append(event) or event["to"] != people[-1]["email"])
+    # One address can't be delivered: it is tried twice (the second time under a new
+    # event id), counted as failed, and the rest still go.
+    monkeypatch.setattr(site_notice.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or (
+        "failed" if event["to"] == people[-1]["email"] else "sent"))
     status, carried = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
     assert status == 200 and carried["campaign_id"] == "abc"
     for _ in range(200):
@@ -151,6 +153,25 @@ def test_a_send_that_stopped_part_way_is_carried_on_not_started_over(env, monkey
         time.sleep(0.01)
     assert people[0]["email"] not in [e["to"] for e in posted]  # not written to twice
     assert (last["sent"], last["failed"]) == (len(people) - 1, 1)
+    tries = [e["event_id"] for e in posted if e["to"] == people[-1]["email"]]
+    assert tries == [f"site_notice:abc:{people[-1]['user_id']}", f"site_notice:abc:{people[-1]['user_id']}:2"]
+
+
+def test_a_try_the_website_never_answered_is_repeated_safely(monkeypatch):
+    """No answer: the same event id again, so a first try that did get
+    through makes the second a duplicate, which counts as delivered."""
+    monkeypatch.setattr(site_notice.time, "sleep", lambda _seconds: None)
+    state = {"campaign_id": "abc", "subject": "s", "text": "t"}
+    person = {"user_id": "u1", "email": "a@b.io", "name": None}
+    for answers, delivered, ids in (
+        ([None, "duplicate"], True, ["site_notice:abc:u1", "site_notice:abc:u1"]),
+        ([None, None], False, ["site_notice:abc:u1", "site_notice:abc:u1"]),
+        (["failed", "sent"], True, ["site_notice:abc:u1", "site_notice:abc:u1:2"]),
+        (["sent"], True, ["site_notice:abc:u1"]),
+    ):
+        seen, queue = [], list(answers)
+        monkeypatch.setattr(site_notice, "_post", lambda event: seen.append(event["event_id"]) or queue.pop(0))
+        assert site_notice._deliver(state, person) is delivered and seen == ids
 
 
 def test_the_email_routes_are_staff_only_and_need_the_mail_secret(env, monkeypatch):

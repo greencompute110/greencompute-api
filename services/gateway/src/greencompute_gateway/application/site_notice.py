@@ -158,10 +158,11 @@ def email_status(session_factory) -> dict:
             "configured": bool((os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip())}
 
 
-def _post(event: dict) -> bool | None:
-    """Ask the website to send one email. True when it says it sent, False
-    when it refused or had already sent this event, None when it couldn't be
-    reached."""
+def _post(event: dict) -> str | None:
+    """Ask the website to send one email. "sent" when it says it sent;
+    "duplicate" when it had already handled this event (an earlier try got
+    through); "failed" when it refused or the mail service did; None when
+    the website couldn't be reached."""
     from greencompute_gateway.infrastructure.notify_website import DEFAULT_NOTIFY_URL
 
     secret = (os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip()
@@ -172,10 +173,11 @@ def _post(event: dict) -> bool | None:
                  "User-Agent": "greencompute-gateway"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            return bool(json.loads(response.read() or b"{}").get("sent"))
+            answer = json.loads(response.read() or b"{}")
+            return "sent" if answer.get("sent") else "duplicate" if answer.get("duplicate") else "failed"
     except urllib.error.HTTPError as exc:
         log.warning("site notice email refused by the website: HTTP %s", exc.code)
-        return False if exc.code < 500 else None
+        return "failed" if exc.code < 500 else None
     except Exception as exc:  # noqa: BLE001 - unreachable, timeout, bad JSON
         log.warning("site notice email not sent: %s", type(exc).__name__)
         return None
@@ -192,7 +194,7 @@ def send_test(session_factory, to: str) -> dict:
         raise NoticeError("email isn't configured on this server")
     sent = _post({"type": "site_notice", "event_id": f"site_notice:test:{uuid4().hex}", "to": match["email"],
                   "name": match["name"], "subject": EMAIL_SUBJECT, "text": get(session_factory)["text"]})
-    return {"sent": bool(sent)}
+    return {"sent": sent == "sent"}
 
 
 def start_email(session_factory, *, by: str | None = None, again: bool = False) -> dict:
@@ -229,6 +231,24 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False) 
     return {k: v for k, v in state.items() if k != "sent_ids"}
 
 
+def _deliver(state: dict, person: dict) -> bool:
+    """One account's email, with a second try. A try the website never
+    answered is repeated under the same event id, so if the first did get
+    through the second is refused as a duplicate and nothing is sent twice.
+    A try the mail service failed is repeated under a new id, after a pause
+    (the first id is used up, and nothing went out under it)."""
+    event = {"type": "site_notice", "event_id": f"site_notice:{state['campaign_id']}:{person['user_id']}",
+             "to": person["email"], "name": person["name"], "subject": state["subject"], "text": state["text"]}
+    result = _post(event)
+    if result is None:
+        time.sleep(3)
+        result = _post(event)
+    elif result == "failed":
+        time.sleep(2)
+        result = _post({**event, "event_id": event["event_id"] + ":2"})
+    return result in ("sent", "duplicate")
+
+
 def _run_email(session_factory, state: dict, people: list[dict]) -> None:
     """The sending itself. Progress is saved every ten, so a restart of the
     gateway loses at most those; the website refuses a repeated event id for
@@ -239,16 +259,7 @@ def _run_email(session_factory, state: dict, people: list[dict]) -> None:
         for index, person in enumerate(people):
             if person["user_id"] in done:
                 continue
-            result = _post({
-                "type": "site_notice", "event_id": f"site_notice:{state['campaign_id']}:{person['user_id']}",
-                "to": person["email"], "name": person["name"], "subject": state["subject"], "text": state["text"]})
-            if result is None:  # unreachable: one more try, then move on
-                time.sleep(3)
-                result = _post({
-                    "type": "site_notice", "event_id": f"site_notice:{state['campaign_id']}:{person['user_id']}",
-                    "to": person["email"], "name": person["name"], "subject": state["subject"],
-                    "text": state["text"]})
-            if result:
+            if _deliver(state, person):
                 done.add(person["user_id"])
             else:
                 failed += 1
