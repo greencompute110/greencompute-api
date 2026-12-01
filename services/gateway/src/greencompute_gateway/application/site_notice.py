@@ -11,10 +11,22 @@ gets the text while it is switched on.
 from __future__ import annotations
 
 import json
+import logging
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
+from uuid import uuid4
+
+from sqlalchemy import select
 
 from greencompute_persistence import session_scope
-from greencompute_persistence.orm import KeyValueStateORM
+from greencompute_persistence.orm import KeyValueStateORM, UserORM
+
+log = logging.getLogger(__name__)
 
 KEY = "site:notice"
 MAX_LENGTH = 400
@@ -76,3 +88,179 @@ def update(session_factory, changes: dict) -> dict:
         row.updated_at = datetime.now(UTC)
         session.add(row)
     return get(session_factory)
+
+
+# --- the notice by email, to every account -------------------------------------------
+#
+# Asked for with the notice itself: the same text, once, to every account that
+# has an email address. The email is built and sent by the website (it holds
+# the templates and the mail key), one request per recipient, as for the
+# payment emails (infrastructure/notify_website.py). A send is a "campaign":
+# its progress is kept in key_value_state, each recipient is sent at most once
+# per campaign (the website refuses a repeated event id, and the ids already
+# sent are remembered here), and a second campaign with the same text within a
+# week is refused unless asked for again on purpose.
+
+EMAIL_KEY = "site:notice:email"
+EMAIL_SUBJECT = "Green Compute: capacity update"
+SECONDS_BETWEEN_EMAILS = 0.7
+SAME_TEXT_WAIT_DAYS = 7
+# Addresses nobody reads: our own test accounts.
+_NOT_REAL = re.compile(r"@(?:.*\.)?(?:example\.(?:com|org|net)|test\.com|localhost)$|\.(?:invalid|test|example|local)$")
+_running = threading.Lock()
+
+
+def recipients(session_factory) -> list[dict]:
+    """Every account to write to: it has an email address, it wasn't
+    deleted, and the address isn't a test one. One entry per address."""
+    with session_scope(session_factory) as session:
+        rows = session.execute(select(
+            UserORM.user_id, UserORM.email, UserORM.username, UserORM.display_name, UserORM.profile_metadata,
+        ).order_by(UserORM.created_at, UserORM.user_id)).all()
+    out, seen = [], set()
+    for user_id, email, username, display_name, meta in rows:
+        address = (email or "").strip()
+        key = address.lower()
+        if not address or "@" not in address or key in seen:
+            continue
+        if (username or "").startswith("deleted-") or (meta or {}).get("deleted_at"):
+            continue
+        if _NOT_REAL.search(key):
+            continue
+        seen.add(key)
+        out.append({"user_id": user_id, "email": address,
+                    "name": (display_name or username or "").strip() or None})
+    return out
+
+
+def _state(session_factory) -> dict:
+    with session_scope(session_factory) as session:
+        row = session.get(KeyValueStateORM, EMAIL_KEY)
+        try:
+            return json.loads(row.value) if row is not None and row.value else {}
+        except ValueError:
+            return {}
+
+
+def _save_state(session_factory, state: dict) -> None:
+    with session_scope(session_factory) as session:
+        row = session.get(KeyValueStateORM, EMAIL_KEY) or KeyValueStateORM(key=EMAIL_KEY)
+        row.value = json.dumps(state)
+        row.updated_at = datetime.now(UTC)
+        session.add(row)
+
+
+def email_status(session_factory) -> dict:
+    """How many accounts would be written to now, and the last send."""
+    state = _state(session_factory)
+    last = {k: v for k, v in state.items() if k != "sent_ids"} if state else None
+    return {"recipients": len(recipients(session_factory)), "subject": EMAIL_SUBJECT, "last": last,
+            "configured": bool((os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip())}
+
+
+def _post(event: dict) -> bool | None:
+    """Ask the website to send one email. True when it says it sent, False
+    when it refused or had already sent this event, None when it couldn't be
+    reached."""
+    from greencompute_gateway.infrastructure.notify_website import DEFAULT_NOTIFY_URL
+
+    secret = (os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip()
+    url = (os.environ.get("WEBSITE_NOTIFY_URL") or "").strip() or DEFAULT_NOTIFY_URL
+    request = urllib.request.Request(
+        url, data=json.dumps(event).encode(), method="POST",
+        headers={"Content-Type": "application/json", "X-Provision-Secret": secret,
+                 "User-Agent": "greencompute-gateway"})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return bool(json.loads(response.read() or b"{}").get("sent"))
+    except urllib.error.HTTPError as exc:
+        log.warning("site notice email refused by the website: HTTP %s", exc.code)
+        return False if exc.code < 500 else None
+    except Exception as exc:  # noqa: BLE001 - unreachable, timeout, bad JSON
+        log.warning("site notice email not sent: %s", type(exc).__name__)
+        return None
+
+
+def send_test(session_factory, to: str) -> dict:
+    """One email, as everyone would get it, to an address that is already an
+    account's (so this can't be used to write to anybody else)."""
+    address = str(to or "").strip().lower()
+    match = next((r for r in recipients(session_factory) if r["email"].lower() == address), None)
+    if match is None:
+        raise NoticeError("a test goes to the email address of an existing account")
+    if not email_status(session_factory)["configured"]:
+        raise NoticeError("email isn't configured on this server")
+    sent = _post({"type": "site_notice", "event_id": f"site_notice:test:{uuid4().hex}", "to": match["email"],
+                  "name": match["name"], "subject": EMAIL_SUBJECT, "text": get(session_factory)["text"]})
+    return {"sent": bool(sent)}
+
+
+def start_email(session_factory, *, by: str | None = None, again: bool = False) -> dict:
+    """Send the notice's text to every account, once. Returns the campaign;
+    the sending runs in the background (`email_status` shows its progress).
+    Refused while one is running, and for the same text within a week unless
+    `again`. An unfinished campaign with the same text is carried on, not
+    started over, so nobody is written to twice."""
+    text = get(session_factory)["text"]
+    if not email_status(session_factory)["configured"]:
+        raise NoticeError("email isn't configured on this server")
+    if not _running.acquire(blocking=False):
+        raise NoticeError("an email send is already running")
+    try:
+        state = _state(session_factory)
+        unfinished = bool(state) and not state.get("finished_at") and state.get("text") == text
+        if state and state.get("finished_at") and state.get("text") == text and not again:
+            finished = datetime.fromisoformat(state["finished_at"])
+            if (datetime.now(UTC) - finished).days < SAME_TEXT_WAIT_DAYS:
+                raise NoticeError(f"this text was already emailed on {finished.date().isoformat()}; "
+                                  "send it again only on purpose (again: true)")
+        if not unfinished:
+            state = {"campaign_id": uuid4().hex[:12], "text": text, "subject": EMAIL_SUBJECT, "by": by,
+                     "started_at": datetime.now(UTC).isoformat(timespec="seconds"), "finished_at": None,
+                     "total": 0, "sent": 0, "failed": 0, "sent_ids": []}
+        people = recipients(session_factory)
+        state["total"] = len(people)
+        _save_state(session_factory, state)
+    except Exception:
+        _running.release()
+        raise
+    threading.Thread(target=_run_email, args=(session_factory, state, people), daemon=True,
+                     name="site-notice-email").start()
+    return {k: v for k, v in state.items() if k != "sent_ids"}
+
+
+def _run_email(session_factory, state: dict, people: list[dict]) -> None:
+    """The sending itself. Progress is saved every ten, so a restart of the
+    gateway loses at most those; the website refuses a repeated event id for
+    a day, which covers them."""
+    try:
+        done = set(state.get("sent_ids") or [])
+        failed = 0
+        for index, person in enumerate(people):
+            if person["user_id"] in done:
+                continue
+            result = _post({
+                "type": "site_notice", "event_id": f"site_notice:{state['campaign_id']}:{person['user_id']}",
+                "to": person["email"], "name": person["name"], "subject": state["subject"], "text": state["text"]})
+            if result is None:  # unreachable: one more try, then move on
+                time.sleep(3)
+                result = _post({
+                    "type": "site_notice", "event_id": f"site_notice:{state['campaign_id']}:{person['user_id']}",
+                    "to": person["email"], "name": person["name"], "subject": state["subject"],
+                    "text": state["text"]})
+            if result:
+                done.add(person["user_id"])
+            else:
+                failed += 1
+            if index % 10 == 9:
+                state.update(sent=len(done), failed=failed, sent_ids=sorted(done))
+                _save_state(session_factory, state)
+            time.sleep(SECONDS_BETWEEN_EMAILS)
+        state.update(sent=len(done), failed=failed, sent_ids=sorted(done),
+                     finished_at=datetime.now(UTC).isoformat(timespec="seconds"))
+        _save_state(session_factory, state)
+        log.info("site notice email: campaign %s finished, %d sent, %d failed", state["campaign_id"], len(done), failed)
+    except Exception:
+        log.exception("site notice email: campaign %s stopped", state.get("campaign_id"))
+    finally:
+        _running.release()

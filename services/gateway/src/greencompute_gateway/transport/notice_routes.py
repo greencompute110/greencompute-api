@@ -4,6 +4,10 @@
   while the notice is on.
 - GET and PUT /platform/admin/notice: staff (admin key), kept out of the
   public spec.
+- GET /platform/admin/notice/email: how many accounts the notice would be
+  emailed to, and the last send. POST: {"test_to": "<an account's email>"}
+  sends one test; {"send": true} emails every account once ({"again": true}
+  to repeat a text already sent this week).
 """
 from __future__ import annotations
 
@@ -58,3 +62,31 @@ def admin_set_notice(
                 "default_text": site_notice.DEFAULT_TEXT}
     except site_notice.NoticeError as exc:
         raise coded(400, "invalid_request", str(exc)) from exc
+
+
+
+@router.get("/platform/admin/notice/email", include_in_schema=False)
+def admin_notice_email_status(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    _admin(authorization, x_api_key)
+    return site_notice.email_status(_sf())
+
+
+@router.post("/platform/admin/notice/email", include_in_schema=False)
+def admin_notice_email(
+    payload: dict,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    key = _admin(authorization, x_api_key)
+    sf = _sf()
+    try:
+        if payload.get("test_to"):
+            return site_notice.send_test(sf, payload["test_to"])
+        if payload.get("send") is True:
+            return site_notice.start_email(sf, by=getattr(key, "key_id", None), again=payload.get("again") is True)
+    except site_notice.NoticeError as exc:
+        raise coded(400, "invalid_request", str(exc)) from exc
+    raise coded(400, "invalid_request", 'send {"test_to": "<email>"} or {"send": true}')

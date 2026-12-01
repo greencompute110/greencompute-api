@@ -47,3 +47,116 @@ def test_only_staff_change_it_and_bad_values_are_refused(env):
     app.openapi_schema = None
     assert "/platform/notice" in paths and "/platform/admin/notice" not in paths
     assert json.dumps(paths["/platform/notice"])
+
+
+def _users(sf):
+    from datetime import UTC, datetime
+
+    from greencompute_persistence import session_scope
+    from greencompute_persistence.orm import UserORM
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    people = [
+        ("u1", "ann", "Ann@Example.io", {}),                 # written to
+        ("u2", "bob", "bob@mail.example.io", {}),            # written to
+        ("u3", "ann2", "ann@example.io", {}),                # the same address again: once
+        ("u4", "deleted-u4", "gone@example.io", {}),         # deleted (old marker)
+        ("u5", "eve", "eve@example.io", {"deleted_at": "2026-11-01"}),   # deleted
+        ("u6", "wal", "", {}),                               # a wallet-only account
+        ("u7", "t1", "t1@test.com", {}),                     # our own test accounts
+        ("u8", "t2", "t2@example.com", {}),
+        ("u9", "t3", "t3@green-compute.invalid", {}),
+    ]
+    with session_scope(sf) as s:
+        for user_id, username, email, meta in people:
+            s.add(UserORM(user_id=user_id, username=username, email=email or None, display_name=username.title(),
+                          profile_metadata=meta, balance_credits=0, created_at=now))
+
+
+def test_the_notice_is_emailed_once_to_every_real_account(env, monkeypatch):
+    import time
+
+    _users(env.sf)
+    # The fixture's own two accounts have x.io addresses: they count too.
+    people = site_notice.recipients(env.sf)
+    assert [p["email"] for p in people if p["user_id"].startswith("u")] == ["Ann@Example.io", "bob@mail.example.io"]
+    total = len(people)
+
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    posted = []
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or True)
+
+    status, body = call("GET", "/platform/admin/notice/email", key="gk_admin")
+    assert status == 200 and body["recipients"] == total and body["last"] is None and body["configured"] is True
+
+    # A test goes only to an account's own address.
+    assert call("POST", "/platform/admin/notice/email", {"test_to": "stranger@nowhere.io"}, key="gk_admin")[0] == 400
+    status, body = call("POST", "/platform/admin/notice/email", {"test_to": "ann@example.io"}, key="gk_admin")
+    assert status == 200 and body == {"sent": True}
+    assert posted[-1]["to"] == "Ann@Example.io" and posted[-1]["type"] == "site_notice"
+    assert posted[-1]["text"] == site_notice.DEFAULT_TEXT and posted[-1]["subject"] == site_notice.EMAIL_SUBJECT
+    posted.clear()
+
+    def finished():
+        for _ in range(200):
+            last = site_notice.email_status(env.sf)["last"]
+            if last and last["finished_at"]:
+                return last
+            time.sleep(0.01)
+        raise AssertionError("the send did not finish")
+
+    status, started = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert status == 200 and started["total"] == total and "sent_ids" not in started
+    last = finished()
+    assert (last["sent"], last["failed"], last["total"]) == (total, 0, total)
+    assert sorted(e["to"] for e in posted) == sorted(p["email"] for p in people)
+    assert len({e["event_id"] for e in posted}) == total  # one event per account
+    assert all(e["event_id"].startswith(f"site_notice:{started['campaign_id']}:") for e in posted)
+
+    # The same text again this week is refused unless asked for on purpose.
+    posted.clear()
+    status, body = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert status == 400 and "already emailed" in body["error"]["message"] and posted == []
+    # A new text is a new send.
+    call("PUT", "/platform/admin/notice", {"text": "More GPUs arrive on Friday."}, key="gk_admin")
+    status, second = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert status == 200 and second["campaign_id"] != started["campaign_id"]
+    finished()
+    assert {e["text"] for e in posted} == {"More GPUs arrive on Friday."} and len(posted) == total
+
+
+def test_a_send_that_stopped_part_way_is_carried_on_not_started_over(env, monkeypatch):
+    import time
+
+    _users(env.sf)
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    people = site_notice.recipients(env.sf)
+    # As if the gateway restarted after the first account was written to.
+    site_notice._save_state(env.sf, {
+        "campaign_id": "abc", "text": site_notice.DEFAULT_TEXT, "subject": site_notice.EMAIL_SUBJECT, "by": None,
+        "started_at": "2026-12-01T10:00:00+00:00", "finished_at": None, "total": len(people), "sent": 1,
+        "failed": 0, "sent_ids": [people[0]["user_id"]]})
+    posted = []
+    # One address can't be delivered: it is counted as failed, the rest still go.
+    monkeypatch.setattr(site_notice, "_post",
+                        lambda event: posted.append(event) or event["to"] != people[-1]["email"])
+    status, carried = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert status == 200 and carried["campaign_id"] == "abc"
+    for _ in range(200):
+        last = site_notice.email_status(env.sf)["last"]
+        if last["finished_at"]:
+            break
+        time.sleep(0.01)
+    assert people[0]["email"] not in [e["to"] for e in posted]  # not written to twice
+    assert (last["sent"], last["failed"]) == (len(people) - 1, 1)
+
+
+def test_the_email_routes_are_staff_only_and_need_the_mail_secret(env, monkeypatch):
+    assert call("GET", "/platform/admin/notice/email")[0] == 401
+    assert call("POST", "/platform/admin/notice/email", {"send": True})[0] == 401
+    monkeypatch.delenv("GREENCOMPUTE_PROVISION_SECRET", raising=False)
+    status, body = call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert status == 400 and "isn't configured" in body["error"]["message"]
+    assert call("POST", "/platform/admin/notice/email", {}, key="gk_admin")[0] == 400
