@@ -119,15 +119,23 @@ _NOT_REAL = re.compile(r"@(?:.*\.)?(?:example\.(?:com|org|net)|test\.com|localho
 _running = threading.Lock()
 
 
-def recipients(session_factory) -> list[dict]:
+def recipients(session_factory, *, created_by: datetime | None = None) -> list[dict]:
     """Every account to write to: it has an email address, it wasn't
-    deleted, and the address isn't a test one. One entry per address."""
+    deleted, and the address isn't a test one. One entry per address.
+    `created_by`: only accounts that existed by then. A send goes to the
+    accounts there were when it started; one opened afterwards sees the
+    notice on the site, and is not written to days later by a batch."""
     with session_scope(session_factory) as session:
         rows = session.execute(select(
             UserORM.user_id, UserORM.email, UserORM.username, UserORM.display_name, UserORM.profile_metadata,
+            UserORM.created_at,
         ).order_by(UserORM.created_at, UserORM.user_id)).all()
     out, seen = [], set()
-    for user_id, email, username, display_name, meta in rows:
+    for user_id, email, username, display_name, meta, created_at in rows:
+        if created_by is not None and created_at is not None:
+            created = created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)
+            if created > created_by:
+                continue
         address = (email or "").strip()
         key = address.lower()
         if not address or "@" not in address or key in seen:
@@ -163,8 +171,18 @@ def email_status(session_factory) -> dict:
     """How many accounts would be written to now, and the last send."""
     state = _state(session_factory)
     last = {k: v for k, v in state.items() if k != "sent_ids"} if state else None
+    if last:
+        # Who the send is for: the accounts there were when it started.
+        last["total"] = len(_campaign_people(session_factory, state))
+        last["failed"] = max(0, last["total"] - int(last.get("sent") or 0))
     return {"recipients": len(recipients(session_factory)), "subject": EMAIL_SUBJECT, "last": last,
             "configured": bool((os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip())}
+
+
+def _campaign_people(session_factory, state: dict) -> list[dict]:
+    """The accounts a campaign is for: those that existed when it started."""
+    started = state.get("started_at")
+    return recipients(session_factory, created_by=datetime.fromisoformat(started) if started else None)
 
 
 def _post(event: dict) -> tuple[str | None, str | None]:
@@ -236,8 +254,9 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False, 
         raise NoticeError("an email send is already running")
     try:
         state = _state(session_factory)
-        people = recipients(session_factory)
         same = bool(state) and state.get("text") == text
+        # Carried on: still the accounts there were when it started. New: everyone there is now.
+        people = _campaign_people(session_factory, state) if same else recipients(session_factory)
         left = [p for p in people if p["user_id"] not in set(state.get("sent_ids") or [])] if same else people
         if same and left and not again:
             # Carry on: a new round, so its event ids are fresh (the website
@@ -252,6 +271,7 @@ def start_email(session_factory, *, by: str | None = None, again: bool = False, 
         else:
             state = {}
         if not state:
+            people = recipients(session_factory)
             state = {"campaign_id": uuid4().hex[:12], "text": text, "subject": EMAIL_SUBJECT, "by": by,
                      "started_at": datetime.now(UTC).isoformat(timespec="seconds"), "finished_at": None,
                      "round": 1, "paused": None, "total": 0, "sent": 0, "failed": 0, "sent_ids": []}
@@ -374,7 +394,7 @@ def run_due_batch(session_factory, *, now: datetime | None = None) -> bool:
             log.warning("site notice email: daily batches stopped (the notice is off or its text changed)")
             return False
         sent = set(state.get("sent_ids") or [])
-        if not [p for p in recipients(session_factory) if p["user_id"] not in sent]:
+        if not [p for p in _campaign_people(session_factory, state) if p["user_id"] not in sent]:
             state.update(daily_limit=None, next_batch_at=None)
             _save_state(session_factory, state)
             return False

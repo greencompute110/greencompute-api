@@ -370,3 +370,57 @@ def test_daily_batches_stop_when_the_notice_comes_down(env, monkeypatch):
     assert site_notice.run_due_batch(env.sf, now=later) is False and len(posted) == 1
     last = site_notice.email_status(env.sf)["last"]
     assert last["daily_limit"] is None and last["next_batch_at"] is None
+
+
+def test_a_send_is_for_the_accounts_there_were_when_it_started(env, monkeypatch):
+    """What happened on 2 December 2026: 41 accounts were opened the evening
+    after the send began (mostly test accounts), and the daily batches would
+    have written to them days later. A send, and its batches, stay with the
+    accounts that existed when it started."""
+    import time
+
+    from datetime import UTC, datetime, timedelta
+
+    from greencompute_persistence import session_scope
+    from greencompute_persistence.orm import UserORM
+
+    _users(env.sf)
+    monkeypatch.setenv("GREENCOMPUTE_PROVISION_SECRET", "s3cret")
+    monkeypatch.setattr(site_notice, "SECONDS_BETWEEN_EMAILS", 0)
+    posted = []
+    monkeypatch.setattr(site_notice, "_post", lambda event: posted.append(event) or ("sent", None))
+    call("PUT", "/platform/admin/notice", {"enabled": True}, key="gk_admin")
+    before = len(site_notice.recipients(env.sf))
+
+    def wait():
+        for _ in range(300):
+            last = site_notice.email_status(env.sf)["last"]
+            if last["finished_at"] and not site_notice._running.locked():
+                return last
+            time.sleep(0.01)
+        raise AssertionError("the send did not stop")
+
+    call("POST", "/platform/admin/notice/email", {"send": True, "limit": 1}, key="gk_admin")
+    wait()
+    # Accounts opened after the send started.
+    with session_scope(env.sf) as s:
+        for i in range(5):
+            s.add(UserORM(user_id=f"late{i}", username=f"late{i}", email=f"late{i}@mail.example.io",
+                          display_name=f"Late{i}", profile_metadata={}, balance_credits=0,
+                          created_at=datetime.now(UTC) + timedelta(seconds=5)))
+    status = site_notice.email_status(env.sf)
+    assert status["recipients"] == before + 5          # they are accounts now
+    assert status["last"]["total"] == before           # but not part of this send
+    call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    last = wait()
+    assert (last["sent"], last["failed"], last["total"], len(posted)) == (before, 0, before, before)
+    assert not [e for e in posted if e["to"].startswith("late")]
+    # A new text is a new send, and that one is for everyone there is by then.
+    call("PUT", "/platform/admin/notice", {"text": "Capacity is back."}, key="gk_admin")
+    posted.clear()
+    time.sleep(0.01)
+    with session_scope(env.sf) as s:
+        for row in s.query(UserORM).filter(UserORM.user_id.like("late%")).all():
+            row.created_at = datetime.now(UTC) - timedelta(minutes=1)
+    call("POST", "/platform/admin/notice/email", {"send": True}, key="gk_admin")
+    assert wait()["total"] == before + 5 and len(posted) == before + 5
