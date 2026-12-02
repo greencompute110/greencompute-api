@@ -9,14 +9,23 @@ The owner's rules (1 December 2026):
   AND burned (minting gamma burns the alpha it buys);
 - the buyback figure is the two together: treasury buyback + gamma.
 
-Where the purchases come from:
-- the deposit watcher reads every block's events anyway; a StakeAdded by
-  the treasury wallet on our subnet, in an extrinsic that only added stake
-  (no stake removed, moved, transferred or swapped in it, which would be
-  alpha changing hands and not TAO buying it), is recorded as a purchase
-  worth its TAO at the price of that moment (`record_from_chain`);
-- purchases made before the watcher followed the wallet are entered by
-  staff with their transaction (`record_by_staff`).
+What counts (the owner, 2 December 2026): alpha that comes to the treasury
+wallet on our subnet, however it comes:
+- "bought": the wallet stakes TAO for it (an add-stake, or a swap in from
+  another subnet's alpha);
+- "transferred": it was bought elsewhere and sent to the wallet
+  (transfer_stake from another wallet).
+What does not: the wallet moving its own alpha between hotkeys.
+
+Where the entries come from:
+- the deposit watcher reads every block's events anyway; a StakeAdded for
+  the treasury wallet on our subnet, in an extrinsic in which the wallet's
+  own alpha on our subnet did not leave a position, is recorded with its
+  TAO value at the price of that moment (`record_from_chain`). For alpha
+  transferred in, the TAO value is the one the chain gives for it at that
+  block;
+- what came in before the watcher followed the wallet is entered by staff
+  with its transaction (`record_by_staff`).
 Sales are not taken off: the wallet may sell alpha for other reasons (to pay
 farmers in USD), and a buyback already made stays made.
 
@@ -68,6 +77,8 @@ def _out(row: TreasuryBuybackORM) -> dict:
     return {
         "buyback_id": row.buyback_id,
         "source": row.source,
+        "kind": row.kind or "bought",
+        "origin": row.origin,
         "bought_on": row.bought_on.isoformat(),
         "wallet": row.wallet,
         "hotkey": row.hotkey,
@@ -80,9 +91,23 @@ def _out(row: TreasuryBuybackORM) -> dict:
     }
 
 
+KINDS = ("bought", "transferred")
+
+
+def _origin(value) -> str | None:
+    """The wallet a transfer came from: optional, but an address if given."""
+    if value in (None, ""):
+        return None
+    wallet = canonical_wallet(value)
+    if wallet is None:
+        raise TreasuryError("origin must be a Bittensor address")
+    return wallet
+
+
 def record_from_chain(session_factory, *, netuid: int, wallet: str, hotkey: str | None, block: int,
                       event_index: int, tx_hash: str | None, tao_rao: int, alpha_rao: int,
-                      tao_usd: float | None, when: datetime | None = None) -> bool:
+                      tao_usd: float | None, when: datetime | None = None, kind: str = "bought",
+                      origin: str | None = None) -> bool:
     """A purchase the watcher read. True when it is new; a block read twice
     records it once. With no TAO price it is kept without a value."""
     buyback_id = f"chain:{int(block)}:{int(event_index)}"
@@ -92,14 +117,55 @@ def record_from_chain(session_factory, *, netuid: int, wallet: str, hotkey: str 
             return False
         session.add(TreasuryBuybackORM(
             buyback_id=buyback_id, netuid=netuid, wallet=wallet, hotkey=hotkey, source="chain",
+            kind=kind if kind in KINDS else "bought", origin=origin if kind == "transferred" else None,
             bought_on=when.astimezone(UTC).date(), block_number=int(block), tx_hash=tx_hash,
             tao_rao=int(tao_rao), alpha_rao=int(alpha_rao),
             usd_cents=round(tao_rao / RAO * tao_usd * 100) if tao_usd else None,
             created_at=when,
         ))
-    log.info("treasury: wallet %s bought %s alpha for %s TAO at block %d (%s)", wallet, _amount(alpha_rao),
-             _amount(tao_rao), block, tx_hash)
+    log.info("treasury: wallet %s took in %s alpha (%s, worth %s TAO) at block %d (%s)", wallet,
+             _amount(alpha_rao), kind, _amount(tao_rao), block, tx_hash)
     return True
+
+
+def record_block(session_factory, *, netuid: int, wallet: str | None, block, tao_usd=None, reader=None) -> dict:
+    """Record what came to the treasury wallet in one block, read from the
+    chain itself: for what happened before the watcher followed the wallet.
+    Nothing is typed in but the block's number and, for its value, the price
+    of TAO that day (`tao_usd`; without it the entry has no value until
+    staff give it one). A block recorded before is not recorded again."""
+    if not wallet:
+        raise TreasuryError("set the treasury wallet first")
+    try:
+        block = int(block)
+    except (TypeError, ValueError):
+        raise TreasuryError("block must be a block number") from None
+    if block <= 0:
+        raise TreasuryError("block must be a block number")
+    if tao_usd is not None:
+        try:
+            tao_usd = float(tao_usd)
+        except (TypeError, ValueError):
+            raise TreasuryError("tao_usd must be a number") from None
+        if not 0 < tao_usd < 1_000_000:
+            raise TreasuryError("tao_usd must be the price of one TAO in US dollars")
+    if reader is None:
+        from greencompute_gateway.infrastructure.deposit_watcher import read_treasury_block as reader
+    try:
+        read = reader(block, wallet, netuid)
+    except LookupError as exc:
+        raise TreasuryError(f"block {block} could not be read: {exc}") from None
+    recorded = []
+    for e in read["entries"]:
+        new = record_from_chain(
+            session_factory, netuid=netuid, wallet=wallet, hotkey=e["hotkey"], block=block,
+            event_index=e["event_index"], tx_hash=e["tx_hash"], tao_rao=e["tao_rao"], alpha_rao=e["alpha_rao"],
+            tao_usd=tao_usd, when=read["when"], kind=e["kind"], origin=e["origin"])
+        recorded.append({"buyback_id": f"chain:{block}:{e['event_index']}", "new": new, "kind": e["kind"],
+                         "origin": e["origin"], "tao": _amount(e["tao_rao"]), "alpha": _amount(e["alpha_rao"]),
+                         "tx_hash": e["tx_hash"]})
+    return {"block": block, "when": read["when"].isoformat(), "found": len(recorded),
+            "recorded": sum(1 for r in recorded if r["new"]), "entries": recorded}
 
 
 def _day(value, field: str) -> date:
@@ -150,8 +216,12 @@ def record_by_staff(session_factory, values: dict, *, netuid: int, wallet: str |
     bought_on = _day(values.get("bought_on"), "bought_on")
     if bought_on > (today or datetime.now(UTC).date()):
         raise TreasuryError("bought_on can't be in the future")
+    kind = values.get("kind") or "bought"
+    if kind not in KINDS:
+        raise TreasuryError(f"kind must be one of {list(KINDS)}")
     row = TreasuryBuybackORM(
         buyback_id=f"staff:{uuid4().hex}", netuid=netuid, wallet=wallet, hotkey=None, source="staff",
+        kind=kind, origin=_origin(values.get("origin")) if kind == "transferred" else None,
         bought_on=bought_on, block_number=None, tx_hash=_text(values.get("tx_hash"), "tx_hash", 128),
         tao_rao=_rao(values.get("tao"), "tao", required=True), alpha_rao=_rao(values.get("alpha"), "alpha", required=False),
         usd_cents=_cents(values.get("usd")), note=_text(values.get("note"), "note", 500), created_by=by,
@@ -171,7 +241,8 @@ def update(session_factory, buyback_id: str, changes: dict) -> dict | None:
         row = session.get(TreasuryBuybackORM, buyback_id)
         if row is None:
             return None
-        allowed = ("usd", "note") if row.source == "chain" else ("bought_on", "tao", "alpha", "usd", "tx_hash", "note")
+        allowed = (("usd", "note") if row.source == "chain"
+                   else ("bought_on", "tao", "alpha", "usd", "tx_hash", "note", "kind", "origin"))
         for key in changes or {}:
             if key not in allowed:
                 raise TreasuryError(f"{key} can't be changed here; choose from {list(allowed)}")
@@ -187,6 +258,14 @@ def update(session_factory, buyback_id: str, changes: dict) -> dict | None:
             row.tx_hash = _text(changes["tx_hash"], "tx_hash", 128)
         if "note" in changes:
             row.note = _text(changes["note"], "note", 500)
+        if "kind" in changes:
+            if changes["kind"] not in KINDS:
+                raise TreasuryError(f"kind must be one of {list(KINDS)}")
+            row.kind = changes["kind"]
+        if "origin" in changes:
+            row.origin = _origin(changes["origin"])
+        if row.kind != "transferred":
+            row.origin = None
         session.flush()
         return _out(row)
 

@@ -17,6 +17,8 @@ Staff (admin key), kept out of the public spec:
 - POST /platform/admin/farmers, PATCH /platform/admin/farmers/{id}
 - PUT  /platform/admin/machines/{node_id}: whose machine it is / hide it
 - GET  /platform/admin/buyback: what is owed and the commands for it
+- POST /platform/admin/treasury-buybacks/from-chain: record what came to
+  the treasury wallet in one block, read from the chain;
 - POST /platform/admin/treasury-buybacks, PATCH and DELETE
   /platform/admin/treasury-buybacks/{id}: a treasury purchase staff enter
 - GET  /platform/admin/farmers/{id}/statement?month=YYYY-MM
@@ -299,6 +301,24 @@ def admin_record_treasury_buyback(
     wallet = treasury.canonical_wallet(report.get_settings(sf).get("treasury_wallet"))
     out = _call(treasury.record_by_staff, sf, payload, netuid=report.g.netuid(), wallet=wallet,
                 by=getattr(key, "user_id", None))
+    report._forget_cache()
+    return out
+
+
+@router.post("/platform/admin/treasury-buybacks/from-chain", include_in_schema=False)
+def admin_read_treasury_block(
+    payload: dict,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """Record what came to the treasury wallet in one block, read from the
+    chain: {"block": n, "tao_usd": the price of TAO that day?}. For what
+    happened before the watcher followed the wallet."""
+    _admin(authorization, x_api_key)
+    sf = _sf()
+    wallet = treasury.canonical_wallet(report.get_settings(sf).get("treasury_wallet"))
+    out = _call(treasury.record_block, sf, netuid=report.g.netuid(), wallet=wallet,
+                block=(payload or {}).get("block"), tao_usd=(payload or {}).get("tao_usd"))
     report._forget_cache()
     return out
 

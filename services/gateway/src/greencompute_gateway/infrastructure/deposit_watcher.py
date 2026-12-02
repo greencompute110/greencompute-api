@@ -721,41 +721,50 @@ def _tao_transfers(events: list, dest_addrs: set[str]) -> list[tuple[int, str, i
     return found
 
 
-# Events that say alpha changed hands or places in an extrinsic, rather than
-# TAO buying it.
-_STAKE_SHUFFLES = ("stakeremoved", "stakemoved", "staketransferred", "stakeswapped", "stakeandhotkeytransferred")
+def _treasury_alpha_in(events: list, wallet: str, want_netuid: int) -> list[tuple]:
+    """Alpha of our subnet that came to the treasury wallet in one block, as
+    (event_idx, hotkey it is staked to, tao_rao it is worth, alpha_rao,
+    extrinsic_idx, kind, origin): every SubtensorModule.StakeAdded(coldkey,
+    hotkey, tao, alpha, netuid, fee) for the wallet on our subnet, except in
+    an extrinsic where the wallet's own alpha on our subnet left a position
+    (it moved its stake between hotkeys: nothing new came in).
 
-
-def _treasury_buys(events: list, wallet: str, want_netuid: int) -> list[tuple[int, str, int, int, object]]:
-    """The treasury wallet's purchases of our subnet's alpha in one block, as
-    (event_idx, hotkey staked to, tao_rao spent, alpha_rao bought,
-    extrinsic_idx): SubtensorModule.StakeAdded(coldkey, hotkey, tao, alpha,
-    netuid, fee) by the wallet on our subnet, in an extrinsic that only
-    added stake. One that also removed, moved, transferred or swapped stake
-    is alpha changing hands (a transfer in, a move between hotkeys), not a
-    purchase, and is left out."""
-    adds, shuffled = [], set()
+    kind "transferred" when the same extrinsic transferred stake to the
+    wallet from another one (`origin`): alpha bought elsewhere and sent in.
+    Otherwise "bought": the wallet staked TAO for it, or swapped another
+    subnet's alpha into ours."""
+    adds, own_out, transfers = [], set(), {}
     for idx, ev in enumerate(events):
         ev_obj = getattr(ev, "value", ev)
-        if not isinstance(ev_obj, dict):
+        if not isinstance(ev_obj, dict) or (ev_obj.get("module_id") or "").lower() != "subtensormodule":
             continue
+        name = (ev_obj.get("event_id") or "").lower()
         xidx = ev_obj.get("extrinsic_idx")
-        if ((ev_obj.get("module_id") or "").lower() == "subtensormodule"
-                and (ev_obj.get("event_id") or "").lower() in _STAKE_SHUFFLES):
-            shuffled.add(xidx)
-            continue
-        if not _is_event(ev_obj, "subtensormodule", "stakeadded"):
-            continue
-        vals = _event_values(ev_obj)
-        if not vals or len(vals) < 5:
-            continue
+        vals = _event_values(ev_obj) or []
         try:
-            coldkey, hotkey, tao, alpha, netuid = str(vals[0]), str(vals[1]), int(vals[2]), int(vals[3]), int(vals[4])
-        except (TypeError, ValueError):
+            if name == "stakeremoved" and str(vals[0]) == wallet and int(vals[4]) == want_netuid:
+                own_out.add(xidx)        # (coldkey, hotkey, tao, alpha, netuid, fee)
+            elif name == "stakemoved" and str(vals[0]) == wallet and int(vals[2]) == want_netuid:
+                own_out.add(xidx)        # (coldkey, origin hotkey, origin netuid, dest hotkey, dest netuid, tao)
+            elif name == "stakeswapped" and str(vals[0]) == wallet and int(vals[2]) == want_netuid:
+                own_out.add(xidx)        # (coldkey, hotkey, origin netuid, dest netuid, tao)
+            elif name == "staketransferred" and str(vals[1]) == wallet and str(vals[0]) != wallet:
+                transfers[xidx] = str(vals[0])   # (origin coldkey, dest coldkey, hotkey, origin netuid, dest netuid, tao)
+            elif name == "staketransferred" and str(vals[0]) == wallet and int(vals[3]) == want_netuid:
+                own_out.add(xidx)        # the wallet sending its own alpha on (even to itself)
+            elif name == "stakeadded":
+                coldkey, hotkey, tao, alpha, netuid = str(vals[0]), str(vals[1]), int(vals[2]), int(vals[3]), int(vals[4])
+                if coldkey == wallet and netuid == want_netuid and alpha > 0 and xidx is not None:
+                    adds.append((idx, hotkey, tao, alpha, xidx))
+        except (IndexError, TypeError, ValueError):
             continue
-        if coldkey == wallet and netuid == want_netuid and tao > 0 and xidx is not None:
-            adds.append((idx, hotkey, tao, alpha, xidx))
-    return [a for a in adds if a[4] not in shuffled]
+    out = []
+    for idx, hotkey, tao, alpha, xidx in adds:
+        if xidx in own_out:
+            continue
+        origin = transfers.get(xidx)
+        out.append((idx, hotkey, tao, alpha, xidx, "transferred" if origin else "bought", origin))
+    return out
 
 
 def _extrinsic_hashes(substrate, block_hash) -> dict:
@@ -769,6 +778,52 @@ def _extrinsic_hashes(substrate, block_hash) -> dict:
         }
     except Exception:
         return {}
+
+
+def read_treasury_block(block_num: int, wallet: str, netuid: int) -> dict:
+    """What came to the treasury wallet in one given block, read from the
+    chain: {"when": the block's time, "entries": [{event_index, hotkey,
+    tao_rao, alpha_rao, tx_hash, kind, origin}]}, exactly what the watcher
+    would have recorded had it been following the wallet then. LookupError
+    when no endpoint could give the block (an old one needs an archive
+    node)."""
+    from substrateinterface import SubstrateInterface
+
+    from greencompute_gateway.infrastructure.price_feed import subtensor_urls
+
+    failures = []
+    for rpc_url in subtensor_urls():
+        host = rpc_url.split("//")[-1].split("/")[0]
+        substrate = None
+        try:
+            substrate = SubstrateInterface(url=rpc_url, ss58_format=42, type_registry_preset="substrate-node-template")
+            if block_num > substrate.get_block_number(substrate.get_chain_head()) - 10:
+                failures.append(f"{host}: block {block_num} is not final yet")
+                continue
+            block_hash = substrate.get_block_hash(block_num)
+            if not block_hash:
+                # get_events(None) would answer with the head's events.
+                failures.append(f"{host}: no block {block_num}")
+                continue
+            events = substrate.get_events(block_hash) or []
+            millis = substrate.query("Timestamp", "Now", block_hash=block_hash).value
+            found = _treasury_alpha_in(events, wallet, netuid)
+            hashes = _extrinsic_hashes(substrate, block_hash) if found else {}
+            return {
+                "when": datetime.fromtimestamp(int(millis) / 1000, tz=UTC),
+                "entries": [{"event_index": idx, "hotkey": hotkey, "tao_rao": tao, "alpha_rao": alpha,
+                             "tx_hash": hashes.get(xidx), "kind": kind, "origin": origin}
+                            for idx, hotkey, tao, alpha, xidx, kind, origin in found],
+            }
+        except Exception as exc:
+            failures.append(f"{host}: {exc}")
+        finally:
+            if substrate is not None:
+                try:
+                    substrate.close()
+                except Exception:
+                    pass
+    raise LookupError("; ".join(failures) or "no Bittensor endpoint is set")
 
 
 def scan_bittensor(repo: BillingRepository) -> int:
@@ -843,15 +898,15 @@ def scan_bittensor(repo: BillingRepository) -> int:
                 log.warning("watcher bittensor: get_events block %d failed: %s", block_num, exc)
                 return scanned_through, True
 
-            buys = _treasury_buys(events, treasury_wallet, want_netuid) if treasury_wallet else []
+            buys = _treasury_alpha_in(events, treasury_wallet, want_netuid) if treasury_wallet else []
             if buys:
                 hashes = _extrinsic_hashes(substrate, block_hash)
                 try:
-                    for idx, hotkey, tao_rao, alpha_rao, xidx in buys:
+                    for idx, hotkey, tao_rao, alpha_rao, xidx, kind, origin in buys:
                         treasury_app.record_from_chain(
                             session_factory, netuid=want_netuid, wallet=treasury_wallet, hotkey=hotkey,
                             block=block_num, event_index=idx, tx_hash=hashes.get(xidx), tao_rao=tao_rao,
-                            alpha_rao=alpha_rao, tao_usd=price("tao"))
+                            alpha_rao=alpha_rao, tao_usd=price("tao"), kind=kind, origin=origin)
                     network_report._forget_cache()
                 except Exception:
                     # Customers' deposits in this block must still be credited: a

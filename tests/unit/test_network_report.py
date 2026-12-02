@@ -677,34 +677,189 @@ def test_buyback_is_the_treasury_wallets_purchases_plus_gamma(env):
         assert call("POST", "/platform/admin/treasury-buybacks", bad, key="gk_admin")[0] == 400, bad
 
 
-def test_only_a_plain_purchase_by_the_treasury_wallet_counts(env):
-    """A StakeAdded by the treasury wallet on our subnet, in an extrinsic
-    that only added stake. Alpha that was moved or transferred in, another
-    wallet's purchase, and another subnet's alpha are not buybacks."""
-    from greencompute_gateway.infrastructure.deposit_watcher import _treasury_buys
+def test_alpha_that_comes_to_the_treasury_wallet_counts_bought_or_transferred_in(env):
+    """The owner, 2 December 2026: a treasury buyback is alpha that comes to
+    the treasury wallet, whether the wallet bought it with TAO or it was
+    bought elsewhere and transferred in. The wallet moving its own alpha
+    between hotkeys brings nothing in. Another wallet's purchase, and
+    another subnet's alpha, are not ours."""
+    from greencompute_gateway.infrastructure.deposit_watcher import _treasury_alpha_in
 
-    def added(x, coldkey=WALLET, netuid=110, tao=2 * G, alpha=90 * G):
-        return {"module_id": "SubtensorModule", "event_id": "StakeAdded", "extrinsic_idx": x,
-                "attributes": (coldkey, OTHER, tao, alpha, netuid, 1_000)}
+    HK2 = "5CszMVts9ueMUSKdAwLFSLT7u4oyxN7fUBpo8Z3ETw1ggMUV"
+    SENDER = "5DpJzScXWjAeqmXENGBVymH5bUUQe6NPragB4Bx3D1x2HkFJ"
 
-    def other(event_id, x):
-        return {"module_id": "SubtensorModule", "event_id": event_id, "extrinsic_idx": x, "attributes": ()}
+    def ev(event_id, x, attrs):
+        return {"module_id": "SubtensorModule", "event_id": event_id, "extrinsic_idx": x, "attributes": tuple(attrs)}
+
+    def added(x, coldkey=WALLET, netuid=110, tao=2 * G, alpha=90 * G, hotkey=OTHER):
+        return ev("StakeAdded", x, (coldkey, hotkey, tao, alpha, netuid, 1_000))
 
     events = [
-        added(3),                                  # 0: a purchase
-        added(4, coldkey=OTHER),                   # 1: somebody else's
-        added(5, netuid=51),                       # 2: another subnet
-        other("StakeRemoved", 6), added(6),        # 3,4: moved between hotkeys
-        added(7), other("StakeTransferred", 7),    # 5,6: transferred in
-        other("StakeSwapped", 8), added(8),        # 7,8: swapped from another subnet
-        {**added(9), "extrinsic_idx": None},       # 9: not from an extrinsic
-        added(10, tao=0),                          # 10: nothing spent
+        added(3),                                                                      # 0: bought
+        added(4, coldkey=OTHER),                                                       # 1: somebody else's
+        added(5, netuid=51),                                                           # 2: another subnet
+        # 3-5: transferred in from another wallet, as on 1 December 2026 (block 9628340)
+        ev("StakeRemoved", 6, (SENDER, HK2, 121340483903, 5503295132163, 110, 0)),
+        added(6, tao=121340483903, alpha=5503295132163, hotkey=HK2),
+        ev("StakeTransferred", 6, (SENDER, WALLET, HK2, 110, 110, 121340483903)),
+        # 6-8: the wallet moves its own alpha to another hotkey: nothing came in
+        ev("StakeRemoved", 7, (WALLET, OTHER, G, 40 * G, 110, 0)),
+        added(7, tao=G, alpha=40 * G, hotkey=HK2),
+        ev("StakeMoved", 7, (WALLET, OTHER, 110, HK2, 110, G)),
+        # 9-11: the wallet swaps another subnet's alpha into ours: bought
+        ev("StakeRemoved", 8, (WALLET, OTHER, 3 * G, 7 * G, 51, 0)),
+        added(8, tao=3 * G, alpha=130 * G),
+        ev("StakeSwapped", 8, (WALLET, OTHER, 51, 110, 3 * G)),
+        {**added(9), "extrinsic_idx": None},                                           # 12: not from an extrinsic
+        added(10, alpha=0),                                                            # 13: nothing came in
         {"module_id": "Balances", "event_id": "Transfer", "extrinsic_idx": 3, "attributes": ("a", "b", 1)},
-        added(11, tao=G // 4, alpha=10 * G),       # 12: a second purchase
+        # 15-16: the wallet sends its own alpha away to another wallet (and a broken event)
+        ev("StakeTransferred", 11, (WALLET, SENDER, OTHER, 110, 110, G)),
+        ev("StakeAdded", 12, ("only-two", "fields")),
     ]
-    assert _treasury_buys(events, WALLET, 110) == [(0, OTHER, 2 * G, 90 * G, 3), (12, OTHER, G // 4, 10 * G, 11)]
-    assert _treasury_buys(events, WALLET, 51) == [(2, OTHER, 2 * G, 90 * G, 5)]
-    assert _treasury_buys([], WALLET, 110) == []
+    assert _treasury_alpha_in(events, WALLET, 110) == [
+        (0, OTHER, 2 * G, 90 * G, 3, "bought", None),
+        (4, HK2, 121340483903, 5503295132163, 6, "transferred", SENDER),
+        (10, OTHER, 3 * G, 130 * G, 8, "bought", None),
+    ]
+    assert _treasury_alpha_in(events, WALLET, 51) == [(2, OTHER, 2 * G, 90 * G, 5, "bought", None)]
+    assert _treasury_alpha_in([], WALLET, 110) == []
+    # The two purchases the treasury wallet made itself (8 June and 25 September 2026), as the chain gave them.
+    june = [ev("StakeAdded", 23, (WALLET, OTHER, 37886000000, 4532179223395, 110, 19077409))]
+    assert _treasury_alpha_in(june, WALLET, 110) == [(0, OTHER, 37886000000, 4532179223395, 23, "bought", None)]
+
+
+def test_a_transfer_in_is_recorded_listed_and_counted_like_a_purchase(env):
+    from greencompute_gateway.application import treasury
+
+    report.update_settings(env.sf, {"treasury_wallet": WALLET})
+    sender = "5DpJzScXWjAeqmXENGBVymH5bUUQe6NPragB4Bx3D1x2HkFJ"
+    assert treasury.record_from_chain(
+        env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=9_628_340, event_index=4, tx_hash="0x" + "56" * 32,
+        tao_rao=121_340_483_903, alpha_rao=5_503_295_132_163, tao_usd=183.17,
+        when=datetime(2026, 12, 1, 16, 55, tzinfo=UTC), kind="transferred", origin=sender) is True
+    out = report.buyback(env.sf, now=JANUARY)
+    # 121.340483903 TAO at $183.17.
+    assert (out["treasury_buyback_usd"], out["treasury_buybacks"]) == ("22225.94", 1)
+    assert [(r["kind"], r["origin"], r["tao"], r["alpha"]) for r in out["log"]] == [
+        ("transferred", sender, "121.340483903", "5,503.295132163")]
+    public = report.build(env.sf, now=JANUARY)["buybacks"]
+    assert public["log"][0]["kind"] == "transferred" and public["buyback_usd"] == "22225.94"
+    # Staff can enter one the watcher missed, either kind.
+    status, row = call("POST", "/platform/admin/treasury-buybacks", {
+        "bought_on": "2026-11-20", "tao": 2, "usd": 400, "kind": "transferred", "origin": sender}, key="gk_admin")
+    assert status == 200 and (row["kind"], row["origin"]) == ("transferred", sender)
+    status, row = call("POST", "/platform/admin/treasury-buybacks", {"bought_on": "2026-11-21", "tao": 1, "usd": 200},
+                       key="gk_admin")
+    assert status == 200 and (row["kind"], row["origin"]) == ("bought", None)
+    assert call("POST", "/platform/admin/treasury-buybacks", {"bought_on": "2026-11-21", "tao": 1, "usd": 200,
+                                                               "kind": "gift"}, key="gk_admin")[0] == 400
+
+
+def test_what_came_in_before_the_reports_start_is_listed_but_not_counted(env):
+    """The treasury wallet bought alpha on 8 June and 25 September 2026;
+    the report counts from 1 November. Both are shown, with their
+    transactions, apart from the period's figures."""
+    from greencompute_gateway.application import treasury
+
+    report.update_settings(env.sf, {"treasury_wallet": WALLET, "since": "2026-11-01"})
+    for block, day, tao, alpha, price in (
+        (8_363_404, datetime(2026, 6, 8, 17, 21, tzinfo=UTC), 37_886_000_000, 4_532_179_223_395, 213.87),
+        (9_145_513, datetime(2026, 9, 25, 15, 5, tzinfo=UTC), 40_149_190_000, 2_736_151_001_172, 296.28),
+        (9_628_340, datetime(2026, 12, 1, 16, 55, tzinfo=UTC), 121_340_483_903, 5_503_295_132_163, 183.17),
+    ):
+        treasury.record_from_chain(env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=block, event_index=1,
+                                   tx_hash=f"0x{block:064x}", tao_rao=tao, alpha_rao=alpha, tao_usd=price, when=day)
+    out = report.build(env.sf, now=JANUARY)["buybacks"]
+    # The period: the December entry alone.
+    assert (out["treasury_buyback_usd"], out["treasury_buybacks"], out["buyback_usd"]) == ("22225.94", 1, "22225.94")
+    assert [r["bought_on"] for r in out["log"]] == ["2026-12-01"]
+    assert out["treasury"]["tao"] == "121.340483903"
+    # Before it: listed, newest first, with what they add up to.
+    earlier = out["earlier"]
+    assert (earlier["before"], earlier["count"]) == ("2026-11-01", 2)
+    # 37.886 x 213.87 = 8,102.68 and 40.14919 x 296.28 = 11,895.40
+    assert (earlier["usd"], earlier["tao"]) == ("19998.08", "78.03519")
+    assert [(r["bought_on"], r["usd"], r["kind"], r["block"]) for r in earlier["log"]] == [
+        ("2026-09-25", "11895.40", "bought", 9_145_513), ("2026-06-08", "8102.68", "bought", 8_363_404)]
+    # Counting from an earlier day brings them into the period.
+    report.update_settings(env.sf, {"since": "2026-06-01"})
+    out = report.build(env.sf, now=JANUARY)["buybacks"]
+    assert (out["treasury_buybacks"], out["treasury_buyback_usd"]) == (3, "42224.02")
+    assert out["earlier"] == {"before": "2026-06-01", "count": 0, "usd": "0.00", "tao": "0", "alpha": "0", "log": []}
+
+
+def test_staff_record_a_past_block_from_the_chain_itself(env, monkeypatch):
+    """What came in before the watcher followed the wallet is read from its
+    block: nothing typed but the block's number and the TAO price that day."""
+    from greencompute_gateway.application import treasury
+    from greencompute_gateway.infrastructure import deposit_watcher
+
+    sender = "5DpJzScXWjAeqmXENGBVymH5bUUQe6NPragB4Bx3D1x2HkFJ"
+    asked = []
+
+    def reader(block, wallet, netuid):
+        asked.append((block, wallet, netuid))
+        if block == 7:
+            raise LookupError("no block 7")
+        if block == 8:
+            return {"when": datetime(2026, 11, 3, 9, 0, tzinfo=UTC), "entries": []}
+        return {"when": datetime(2026, 12, 1, 16, 55, 12, tzinfo=UTC), "entries": [{
+            "event_index": 31, "hotkey": OTHER, "tao_rao": 121_340_483_903, "alpha_rao": 5_503_295_132_163,
+            "tx_hash": "0x" + "56" * 32, "kind": "transferred", "origin": sender}]}
+
+    monkeypatch.setattr(deposit_watcher, "read_treasury_block", reader)
+    body = {"block": 9_628_340, "tao_usd": 183.17}
+    # No wallet yet: nothing to look for.
+    assert call("POST", "/platform/admin/treasury-buybacks/from-chain", body, key="gk_admin")[0] == 400
+    report.update_settings(env.sf, {"treasury_wallet": WALLET})
+    assert call("POST", "/platform/admin/treasury-buybacks/from-chain", body)[0] in (401, 403)
+    status, out = call("POST", "/platform/admin/treasury-buybacks/from-chain", body, key="gk_admin")
+    assert status == 200 and asked == [(9_628_340, WALLET, 110)]
+    assert (out["found"], out["recorded"], out["when"]) == (1, 1, "2026-12-01T16:55:12+00:00")
+    assert out["entries"] == [{"buyback_id": "chain:9628340:31", "new": True, "kind": "transferred", "origin": sender,
+                               "tao": "121.340483903", "alpha": "5,503.295132163", "tx_hash": "0x" + "56" * 32}]
+    rows = treasury.purchases(env.sf, netuid=110, wallet=WALLET)
+    assert [(r["buyback_id"], r["source"], r["kind"], r["origin"], r["bought_on"], r["usd"], r["hotkey"]) for r in rows] == [
+        ("chain:9628340:31", "chain", "transferred", sender, "2026-12-01", "22225.94", OTHER)]
+    # The same block again records nothing twice.
+    status, out = call("POST", "/platform/admin/treasury-buybacks/from-chain", body, key="gk_admin")
+    assert status == 200 and (out["found"], out["recorded"]) == (1, 0)
+    assert len(treasury.purchases(env.sf, netuid=110, wallet=WALLET)) == 1
+    # A block with nothing for the wallet; one that can't be read; bad input.
+    status, out = call("POST", "/platform/admin/treasury-buybacks/from-chain", {"block": 8}, key="gk_admin")
+    assert status == 200 and (out["found"], out["recorded"], out["entries"]) == (0, 0, [])
+    assert call("POST", "/platform/admin/treasury-buybacks/from-chain", {"block": 7}, key="gk_admin")[0] == 400
+    for bad in ({}, {"block": "soon"}, {"block": 0}, {"block": 9, "tao_usd": "cheap"}, {"block": 9, "tao_usd": -1}):
+        assert call("POST", "/platform/admin/treasury-buybacks/from-chain", bad, key="gk_admin")[0] == 400, bad
+    assert len(treasury.purchases(env.sf, netuid=110, wallet=WALLET)) == 1
+    # Without a price the entry is kept without a value, and counts for nothing until staff give it one.
+    monkeypatch.setattr(deposit_watcher, "read_treasury_block", lambda b, w, n: {
+        "when": datetime(2026, 11, 20, tzinfo=UTC), "entries": [{
+            "event_index": 2, "hotkey": OTHER, "tao_rao": 2 * G, "alpha_rao": 90 * G, "tx_hash": None,
+            "kind": "bought", "origin": None}]})
+    status, out = call("POST", "/platform/admin/treasury-buybacks/from-chain", {"block": 9_500_000}, key="gk_admin")
+    assert status == 200 and out["recorded"] == 1
+    money = report.build(env.sf, now=JANUARY)["buybacks"]
+    assert (money["treasury_buybacks"], money["treasury_buyback_usd"], money["treasury"]["unvalued"]) == (2, "22225.94", 1)
+    status, row = call("PATCH", "/platform/admin/treasury-buybacks/chain:9500000:2", {"usd": 400}, key="gk_admin")
+    assert status == 200 and row["usd"] == "400.00"
+    assert report.build(env.sf, now=JANUARY)["buybacks"]["treasury_buyback_usd"] == "22625.94"
+
+
+def test_a_staff_entry_can_be_changed_to_a_transfer_and_back(env):
+    report.update_settings(env.sf, {"treasury_wallet": WALLET})
+    sender = "5DpJzScXWjAeqmXENGBVymH5bUUQe6NPragB4Bx3D1x2HkFJ"
+    _, row = call("POST", "/platform/admin/treasury-buybacks", {"bought_on": "2026-11-20", "tao": 2, "usd": 400},
+                  key="gk_admin")
+    path = f"/platform/admin/treasury-buybacks/{row['buyback_id']}"
+    status, row = call("PATCH", path, {"kind": "transferred", "origin": sender}, key="gk_admin")
+    assert status == 200 and (row["kind"], row["origin"]) == ("transferred", sender)
+    assert call("PATCH", path, {"origin": "not-an-address"}, key="gk_admin")[0] == 400
+    assert call("PATCH", path, {"kind": "gift"}, key="gk_admin")[0] == 400
+    # Bought by the wallet itself: it came from nowhere else.
+    status, row = call("PATCH", path, {"kind": "bought"}, key="gk_admin")
+    assert status == 200 and (row["kind"], row["origin"]) == ("bought", None)
 
 
 def test_buyback_without_a_price_gives_no_amount(env, monkeypatch):

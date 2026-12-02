@@ -1227,6 +1227,11 @@ class TreasuryBuybackORM(Base):
     wallet: Mapped[str] = mapped_column(String(64), index=True)
     hotkey: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source: Mapped[str] = mapped_column(String(8))
+    # How the alpha came to the wallet: "bought" (the wallet staked TAO for
+    # it) or "transferred" (bought elsewhere and sent to the wallet; `origin`
+    # is the wallet it came from). Both are treasury buybacks.
+    kind: Mapped[str] = mapped_column(String(16), default="bought")
+    origin: Mapped[str | None] = mapped_column(String(64), nullable=True)
     bought_on: Mapped[date] = mapped_column(Date, index=True)
     block_number: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)

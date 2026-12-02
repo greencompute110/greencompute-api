@@ -380,7 +380,8 @@ def test_bittensor_scanner_records_the_treasury_wallets_purchases(svc, monkeypat
     """The treasury wallet (a setting of the revenue page) buying our subnet's
     alpha is a treasury buyback: read from the same events as the deposits,
     recorded once with its block and transaction, never credited to anyone.
-    Alpha transferred to the wallet, and anybody else's purchase, are not."""
+    Alpha transferred to the wallet from another one counts too (bought
+    elsewhere and sent in); anybody else's purchase does not."""
     from greencompute_gateway.application import network_report, treasury
 
     monkeypatch.setitem(sys.modules, "substrateinterface", FAKE_SUBSTRATE_MODULE)
@@ -406,14 +407,17 @@ def test_bittensor_scanner_records_the_treasury_wallets_purchases(svc, monkeypat
     credited = sum(dw.scan_bittensor(svc.repo) for _ in range(10))
     assert credited == 0  # a buyback is nobody's credit
     rows = treasury.purchases(svc.repo.session_factory, netuid=110, wallet=wallet)
-    assert [(r["buyback_id"], r["source"], r["tao"], r["alpha"], r["block"], r["tx_hash"]) for r in rows] == [
-        (f"chain:{bought_at}:0", "chain", "2.5", "110", bought_at, "0x" + f"{bought_at:064x}")]
+    rows.sort(key=lambda r: r["block"])
+    assert [(r["buyback_id"], r["source"], r["kind"], r["origin"], r["tao"], r["alpha"], r["block"]) for r in rows] == [
+        (f"chain:{bought_at}:0", "chain", "bought", None, "2.5", "110", bought_at),
+        (f"chain:{moved_at}:0", "chain", "transferred", someone, "7", "300", moved_at)]
+    assert rows[0]["tx_hash"] == "0x" + f"{bought_at:064x}"
     assert rows[0]["usd_cents"] and rows[0]["hotkey"] == "5Hotkey"
     # Reading the same blocks again records nothing new.
     svc.repo.set_kv(dw.BITTENSOR_STATE_KEY, str(bought_at - 1)) if hasattr(svc.repo, "set_kv") else dw._kv_set(
         svc.repo, dw.BITTENSOR_STATE_KEY, str(bought_at - 1))
     sum(dw.scan_bittensor(svc.repo) for _ in range(5))
-    assert len(treasury.purchases(svc.repo.session_factory, netuid=110, wallet=wallet)) == 1
+    assert len(treasury.purchases(svc.repo.session_factory, netuid=110, wallet=wallet)) == 2
 
 
 def _fake_evm(monkeypatch, logs_by_to: dict, head: int = 1_000):

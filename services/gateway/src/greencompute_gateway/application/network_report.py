@@ -1271,9 +1271,10 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
 
 def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
     """Buybacks, as the owner defines them (1 December 2026):
-    - treasury buyback: SN110 alpha the treasury wallet bought with TAO and
-      keeps (application/treasury.py), checked against that wallet on chain.
-      A buyback, not a burn;
+    - treasury buyback: SN110 alpha that came to the treasury wallet and is
+      kept there, whether the wallet bought it with TAO or it was bought
+      elsewhere and transferred in (application/treasury.py), checked
+      against that wallet on chain. A buyback, not a burn;
     - gamma: bought back AND burned. Revenue customers paid in gamma (they
       burned alpha to mint it), plus any gamma the owner minted and spent at
       our own service;
@@ -1300,8 +1301,19 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
         owner_gamma_cents = sum(g.base_cents(r.amount_raw) for r in rows)
         spent_raw = int(session.scalar(select(func.coalesce(func.sum(GammaSpendORM.amount_raw), 0)).where(
             GammaSpendORM.netuid == netuid)) or 0)
-    bought = treasury.purchases(session_factory, netuid=netuid, wallet=wallet, since=since.date())
+    everything = treasury.purchases(session_factory, netuid=netuid, wallet=wallet)
+    bought = [r for r in everything if r["bought_on"] >= since.date().isoformat()]
     bought_totals = treasury.totals(bought)
+    # What the wallet took in before the report's start: listed so it can be
+    # checked, counted in none of the period's figures.
+    before = [r for r in everything if r["bought_on"] < since.date().isoformat()]
+    before_totals = treasury.totals(before)
+
+    def entry(r: dict) -> dict:
+        return {"bought_on": r["bought_on"], "tao": r["tao"], "alpha": r["alpha"], "usd": r["usd"],
+                "block": r["block"], "tx_hash": r["tx_hash"], "source": r["source"],
+                # "bought" by the wallet, or "transferred" to it from `origin`.
+                "kind": r["kind"], "origin": r["origin"]}
     treasury_cents = bought_totals["cents"]
 
     by_customers = revenue["bought_back_by_customers_cents"]
@@ -1335,8 +1347,10 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
         # treasury buyback. `wallet` is None until the owner gives it.
         "treasury": {"wallet": wallet, "netuid": netuid, "tao": bought_totals["tao"],
                      "alpha": bought_totals["alpha"], "unvalued": bought_totals["unvalued"]},
-        "log": [{"bought_on": r["bought_on"], "tao": r["tao"], "alpha": r["alpha"], "usd": r["usd"],
-                 "block": r["block"], "tx_hash": r["tx_hash"], "source": r["source"]} for r in bought[:50]],
+        "log": [entry(r) for r in bought[:50]],
+        "earlier": {"before": since.date().isoformat(), "count": before_totals["count"],
+                    "usd": _usd(before_totals["cents"]), "tao": before_totals["tao"],
+                    "alpha": before_totals["alpha"], "log": [entry(r) for r in before[:50]]},
         "gamma_log": gamma_log[:50],
         "on_chain": {
             "netuid": netuid,
@@ -1348,7 +1362,8 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
                      "the weekly gamma limit), gamma the owner spent here and any spends we refused to credit. "
                      "It counts from the first spend, not from the report's start.",
             "as_of_block": last_block(session_factory),
-            "how_to_check": "Treasury buybacks: the treasury wallet's add-stake transactions on this netuid. "
+            "how_to_check": "Treasury buybacks: SN110 alpha that came to the treasury wallet, by add-stake or by "
+                            "a stake transfer in. "
                             "Gamma: SubtensorModule.GammaSpent(netuid, service hotkey, *) at any finalized block.",
         },
     }
