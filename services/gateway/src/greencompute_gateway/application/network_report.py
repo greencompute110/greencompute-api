@@ -137,6 +137,7 @@ DEFAULT_SETTINGS = {
     # owner gives it. Its purchases of SN110 alpha are read from the chain
     # (application/treasury.py).
     "treasury_wallet": "",
+    # The day the money figures count from; "" for all time (the totals).
     "since": "2026-11-01",
     "revenue_basis": "paid",
     # What money is reported by, and when a buyback falls due: after each
@@ -153,7 +154,10 @@ DEFAULT_SETTINGS = {
     # ("period"). Buybacks fall due per `period` whichever this is.
     "public_through": "week",
     # Whether the public report lists the contracts (a label, the term, the
-    # GPU type, what was received): never a customer's name or the value.
+    # GPU type, what was received, what was bought back from it and, while
+    # it runs, the estimate of what is still to be bought back): never a
+    # customer's name. The owner asked for the estimate (2 December 2026);
+    # with what was bought back it adds up to what the contract is worth.
     "show_contracts": True,
     # Whether the public report splits revenue by what it was paid in (card,
     # USDC, USDT, TAO, alpha, gamma). Off: totals in US dollars only, as the
@@ -168,6 +172,9 @@ PERIODS = ("week", "month", "quarter")
 # Periods listed at most, newest first: half a year of weeks, two years of
 # months, three years of quarters.
 MAX_PERIODS = {"week": 26, "month": 24, "quarter": 12}
+# When the figures are totals of all time, every period is listed (ten
+# years of them at most), so that the rows add up to the total.
+ALL_TIME_PERIODS = {"week": 520, "month": 120, "quarter": 40}
 GPU_DETAILS = ("bands", "exact")
 PUBLIC_THROUGH = ("week", "day", "period")
 BASES = {
@@ -191,6 +198,9 @@ CURRENCIES = (("card", "Card"), ("usdc", "USDC"), ("usdt", "USDT"), ("tao", "TAO
               ("gamma", "Gamma"), ("other", "Other"))
 # The currencies the "crypto" stream is made of.
 CRYPTO = ("usdc", "usdt", "tao", "alpha", "other")
+# The ledger deposit_ref of a crypto credit staff reversed because it had
+# gone to the wrong account: the payment itself is the row without this.
+REVERSED_REF = ":reversed-misattrib"
 UNASSIGNED = "Unassigned"
 # Hours in an average month: a contract's monthly value as an hourly rate.
 HOURS_PER_MONTH = 730
@@ -272,10 +282,13 @@ def update_settings(session_factory, changes: dict) -> dict:
             if value not in PUBLIC_THROUGH:
                 raise ReportError(f"public_through must be one of {list(PUBLIC_THROUGH)}")
         elif key == "since":
-            try:
-                value = date.fromisoformat(str(value)).isoformat()
-            except ValueError:
-                raise ReportError("since must be a date, YYYY-MM-DD") from None
+            if value in (None, ""):
+                value = ""  # everything, from the first payment on
+            else:
+                try:
+                    value = date.fromisoformat(str(value)).isoformat()
+                except ValueError:
+                    raise ReportError("since must be a date, YYYY-MM-DD, or empty for all time") from None
         elif key == "revenue_basis":
             if value not in BASES:
                 raise ReportError(f"revenue_basis must be one of {sorted(BASES)}")
@@ -296,8 +309,19 @@ def update_settings(session_factory, changes: dict) -> dict:
     return settings
 
 
+# Where "all time" starts: before anything we could have been paid.
+ALL_TIME = date(2000, 1, 1)
+
+
+def _all_time(settings: dict) -> bool:
+    """Whether the report counts everything (settings.since is empty), as
+    the totals on the revenue page do, and not from a day on."""
+    return not settings.get("since")
+
+
 def _since(settings: dict) -> datetime:
-    return datetime.combine(date.fromisoformat(settings["since"]), datetime.min.time(), tzinfo=UTC)
+    day = ALL_TIME if _all_time(settings) else date.fromisoformat(settings["since"])
+    return datetime.combine(day, datetime.min.time(), tzinfo=UTC)
 
 
 # --- farmers and machines -----------------------------------------------------------
@@ -707,7 +731,7 @@ def _contract_payment_out(row: ContractPaymentORM) -> dict:
             "reference": row.reference or "", "note": row.note or ""}
 
 
-def _contract_out(row: ContractORM, payments: list[ContractPaymentORM], today: date) -> dict:
+def _contract_out(row: ContractORM, payments: list[ContractPaymentORM], today: date, bought: int = 0) -> dict:
     received = sum(p.amount_cents for p in payments)
     months = _term_months(row.starts_on, row.ends_on)
     # What the whole term is worth, when both the monthly value and a term
@@ -725,6 +749,10 @@ def _contract_out(row: ContractORM, payments: list[ContractPaymentORM], today: d
         "notes": row.notes or "", "archived": row.archived_at is not None,
         "active": _contract_active(row, today),
         "received_usd": _usd(received),
+        # Treasury buybacks made from this contract, and what is still to
+        # be bought back for it while it runs.
+        "bought_back_usd": _usd(bought),
+        "remaining_buyback_usd": _usd(_remaining_buyback(value, received, bought)),
         "payments": [_contract_payment_out(p) for p in payments],
     }
 
@@ -733,7 +761,21 @@ def _one_contract(session, row: ContractORM, today: date) -> dict:
     payments = session.scalars(
         select(ContractPaymentORM).where(ContractPaymentORM.contract_id == row.contract_id)
         .order_by(ContractPaymentORM.received_on.desc(), ContractPaymentORM.created_at.desc())).all()
-    return _contract_out(row, list(payments), today)
+    return _contract_out(row, list(payments), today, _bought_by_contract(session).get(row.contract_id, 0))
+
+
+def _bought_by_contract(session, since: date | None = None) -> dict[str, int]:
+    """Cents of treasury buyback made from each contract: the treasury
+    wallet's, on our subnet, from `since` on (None: all of them)."""
+    from greencompute_gateway.application import treasury
+
+    stored = session.get(KeyValueStateORM, SETTINGS_KEY)
+    try:
+        wallet = json.loads(stored.value).get("treasury_wallet") if stored is not None and stored.value else None
+    except (ValueError, AttributeError):
+        wallet = None
+    return treasury.bought_by_contract(session, netuid=g.netuid(), wallet=treasury.canonical_wallet(wallet),
+                                       since=since)
 
 
 def list_contracts(session_factory, *, today: date | None = None) -> list[dict]:
@@ -936,12 +978,14 @@ def contract_capacity(session_factory, today: date) -> list[dict]:
 def public_contracts(session_factory, settings: dict, *, through: date | None, today: date) -> list[dict]:
     """The contracts as anyone may see them: a label ("Contract A", by the
     order they were entered, so it never changes), the term, whether it is
-    running, the GPU type and what was received from the report's start
-    through `through`. Never the customer's name, the notes, what the
-    contract is worth, or how many GPUs it has: the revenue page gives no
-    GPU count next to money, whatever settings.gpu_detail is. A contract
-    shows once it has started on or before `through`, and while it is
-    running or has brought in money in that time."""
+    ongoing ("active") or closed ("ended"), the GPU type, what was received
+    from the report's start through `through`, what was bought back from it
+    and, while it is ongoing, what is still to be bought back for it (an
+    estimate: its value over the term, less what was bought back). Never
+    the customer's name, the notes, or how many GPUs it has: the revenue
+    page gives no GPU count next to money, whatever settings.gpu_detail is.
+    A contract shows once it has started on or before `through`, and while
+    it is running or has brought in money in that time."""
     if through is None:
         return []
     since = _since(settings).date()
@@ -951,15 +995,20 @@ def public_contracts(session_factory, settings: dict, *, through: date | None, t
             select(ContractPaymentORM.contract_id, func.sum(ContractPaymentORM.amount_cents))
             .where(ContractPaymentORM.received_on >= since, ContractPaymentORM.received_on <= through)
             .group_by(ContractPaymentORM.contract_id)).all()}
+        # Counted from the same day as what was received, and as the buybacks.
+        bought = _bought_by_contract(session, since)
         out = []
         for index, row in enumerate(rows):
             got = received.get(row.contract_id, 0)
             running = _contract_active(row, today)
             if row.starts_on > through or not (running or got):
                 continue
+            months = _term_months(row.starts_on, row.ends_on)
+            value = row.monthly_cents * months if row.monthly_cents is not None and months else None
+            back = bought.get(row.contract_id, 0)
             out.append({
                 "label": f"Contract {_letters(index)}",
-                "term_months": _term_months(row.starts_on, row.ends_on),
+                "term_months": months,
                 "starts_on": row.starts_on.isoformat(),
                 "ends_on": row.ends_on.isoformat() if row.ends_on else None,
                 "status": "active" if running else "ended",
@@ -967,6 +1016,9 @@ def public_contracts(session_factory, settings: dict, *, through: date | None, t
                 # money side by side to divide.
                 "gpu_label": _gpu(row.gpu_model)[1] if row.gpu_model else "",
                 "received_usd": _usd(got),
+                "bought_back_usd": _usd(back),
+                # Ongoing contracts only: a closed one has nothing more to come.
+                "remaining_buyback_usd": _usd(_remaining_buyback(value, got, back)) if running else None,
             })
     return out
 
@@ -1016,12 +1068,20 @@ def _stream(bucket: dict, method: str) -> int:
 def paid_in(session_factory, since: datetime, until: datetime | None = None, excluded: list[str] | None = None):
     """What customers paid in: ({day: {currency: cents}}, {user_id: gamma
     cents}). Currencies are CURRENCIES' (card, usdc, usdt, tao, alpha,
-    gamma, other). Days are UTC; the second says who paid how much in gamma."""
+    gamma, other). Days are UTC; the second says who paid how much in gamma.
+
+    Card and gamma are read from the ledger. Crypto is what arrived on
+    chain at the billing wallets, each payment in the dollars it was worth
+    when it arrived (application/revenue_receipts.py); a crypto top-up in
+    the ledger counts only when no receipt is known for it."""
     from greencompute_persistence.key_limits import _bonus_rates, _top_up_currency
+
+    from greencompute_gateway.application import revenue_receipts
 
     out: dict[date, dict[str, int]] = {}
     gamma_by_user: dict[str, int] = {}
     with session_scope(session_factory) as session:
+        receipts, known = revenue_receipts.collect(session, excluded)
         query = (
             select(LedgerEntryORM.amount_cents, LedgerEntryORM.deposit_ref, LedgerEntryORM.kind,
                    LedgerEntryORM.created_at, CryptoInvoiceORM.bonus_pct, LedgerEntryORM.user_id)
@@ -1037,18 +1097,29 @@ def paid_in(session_factory, since: datetime, until: datetime | None = None, exc
         if excluded:
             query = query.where(LedgerEntryORM.user_id.not_in(excluded))
         rows = session.execute(query).all()
+    for when, currency, cents, _user in receipts:
+        if when < since or (until is not None and when >= until):
+            continue
+        bucket = out.setdefault(when.astimezone(UTC).date(), {})
+        bucket[currency] = bucket.get(currency, 0) + cents
     rates = _bonus_rates() if rows else {}
     for amount, deposit_ref, kind, created_at, invoice_bonus, user_id in rows:
         day = _aware(created_at).astimezone(UTC).date()
-        bucket = out.setdefault(day, {})
         if kind == "chargeback":
+            bucket = out.setdefault(day, {})
             bucket["card"] = bucket.get("card", 0) + int(amount)  # negative: money the card network took back
             continue
         currency = _currency(deposit_ref)
         bonus = 0.0
+        if currency not in ("card", "gamma"):
+            if deposit_ref.lower().endswith(REVERSED_REF) or known.take(deposit_ref):
+                # A credit staff took back and gave to its real owner (the
+                # payment is the other row), or one counted where it arrived.
+                continue
         if currency != "card":
             bonus = invoice_bonus if invoice_bonus is not None else rates.get(_top_up_currency(deposit_ref), 0.0)
         cents = round(amount / (1 + max(0.0, bonus or 0.0)))
+        bucket = out.setdefault(day, {})
         bucket[currency] = bucket.get(currency, 0) + cents
         if currency == "gamma":
             gamma_by_user[user_id] = gamma_by_user.get(user_id, 0) + cents
@@ -1132,17 +1203,18 @@ def _period_next(start: date, period: str) -> date:
     return date(start.year + month // 12, month % 12 + 1, 1)
 
 
-def _periods(first: date, last: date, period: str) -> list[date]:
+def _periods(first: date, last: date, period: str, limits: dict | None = None) -> list[date]:
     """The starts of the periods from `first`'s to `last`'s, newest first."""
     out, start, floor = [], _period_start(last, period), _period_start(first, period)
-    while start >= floor and len(out) < MAX_PERIODS[period]:
+    while start >= floor and len(out) < (limits or MAX_PERIODS)[period]:
         out.append(start)
         start = _period_start(start - timedelta(days=1), period)
     return out
 
 
 def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = False) -> dict:
-    """Revenue since settings.since. `public` (the public report): everything
+    """Revenue since settings.since, or all of it when that is empty (the
+    totals the revenue page shows). `public` (the public report): everything
     stops where settings.public_through says, the end of the last completed
     week by default. Either way the result says what of it is due for
     buyback: the revenue of completed periods (`due_cents`), less what
@@ -1204,8 +1276,10 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
         already_due = gamma_covered(paid_in(session_factory, since, cut, excluded)[1], cut)
 
     rows = []
+    # All time: the periods start with the first day anything came in.
+    first_day = (min(all_days) if all_days else last_day) if _all_time(settings) else since.date()
     if last_day >= since.date():
-        for start in _periods(since.date(), last_day, period):
+        for start in _periods(first_day, last_day, period, ALL_TIME_PERIODS if _all_time(settings) else None):
             end = _period_next(start, period) - timedelta(days=1)
             days = [d for d in all_days if start <= d <= end]
             usd_cents = sum(headline(d) for d in days)
@@ -1309,11 +1383,18 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
     before = [r for r in everything if r["bought_on"] < since.date().isoformat()]
     before_totals = treasury.totals(before)
 
+    labels = _contract_labels(session_factory)
+
     def entry(r: dict) -> dict:
         return {"bought_on": r["bought_on"], "tao": r["tao"], "alpha": r["alpha"], "usd": r["usd"],
                 "block": r["block"], "tx_hash": r["tx_hash"], "source": r["source"],
                 # "bought" by the wallet, or "transferred" to it from `origin`.
-                "kind": r["kind"], "origin": r["origin"]}
+                "kind": r["kind"], "origin": r["origin"],
+                # A transfer in whose purchase is known: the day it came to
+                # the wallet, and the purchase's transactions.
+                "received_on": r["received_on"], "purchase_tx": r["purchase_tx"],
+                # The contract it was made from, by its public label.
+                "contract": labels.get(r["contract_id"])}
     treasury_cents = bought_totals["cents"]
 
     by_customers = revenue["bought_back_by_customers_cents"]
@@ -1346,9 +1427,14 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
         # The treasury wallet and what it bought: the reference for the
         # treasury buyback. `wallet` is None until the owner gives it.
         "treasury": {"wallet": wallet, "netuid": netuid, "tao": bought_totals["tao"],
-                     "alpha": bought_totals["alpha"], "unvalued": bought_totals["unvalued"]},
+                     "alpha": bought_totals["alpha"], "unvalued": bought_totals["unvalued"],
+                     # What the wallet holds now and what that is worth now:
+                     # beside the buybacks, never part of them (a buyback
+                     # counts for what it cost when it was made).
+                     "holdings": treasury.holdings(session_factory, wallet=wallet, netuid=netuid)},
         "log": [entry(r) for r in bought[:50]],
-        "earlier": {"before": since.date().isoformat(), "count": before_totals["count"],
+        "earlier": {"before": None if _all_time(settings) else since.date().isoformat(),
+                    "count": before_totals["count"],
                     "usd": _usd(before_totals["cents"]), "tao": before_totals["tao"],
                     "alpha": before_totals["alpha"], "log": [entry(r) for r in before[:50]]},
         "gamma_log": gamma_log[:50],
@@ -1367,6 +1453,23 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
                             "Gamma: SubtensorModule.GammaSpent(netuid, service hotkey, *) at any finalized block.",
         },
     }
+
+
+def _contract_labels(session_factory) -> dict[str, str]:
+    """contract_id -> its public label ("Contract A"), by the order the
+    contracts were entered, as public_contracts gives them."""
+    with session_scope(session_factory) as session:
+        ids = session.scalars(select(ContractORM.contract_id).order_by(ContractORM.created_at, ContractORM.contract_id)).all()
+    return {cid: f"Contract {_letters(i)}" for i, cid in enumerate(ids)}
+
+
+def _remaining_buyback(value: int | None, received: int, bought: int) -> int:
+    """What is still to be bought back for a contract: what it brings in
+    over its term (its value when that is known, and never less than what
+    it has already paid), less what was bought back from it. An estimate:
+    it rests on the payments still to come."""
+    expected = max(value, received) if value is not None else received
+    return max(0, expected - bought)
 
 
 def buyback(session_factory, *, now: datetime | None = None) -> dict:
@@ -1391,7 +1494,7 @@ def buyback(session_factory, *, now: datetime | None = None) -> dict:
     settle = in_tao(out["settle_now_cents"])
     netuid = g.netuid()
     return {
-        "since": settings["since"],
+        "since": settings["since"] or None,
         "basis": settings["revenue_basis"],
         "revenue_usd": revenue["total_usd"],
         **{k: v for k, v in out.items() if not k.endswith("_cents")},
@@ -1652,7 +1755,8 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
         "generated_at": now.isoformat(timespec="seconds"),
         "netuid": g.netuid(),
         "published": bool(settings["published"]),
-        "since": settings["since"],
+        # None: all time (the figures are totals).
+        "since": settings["since"] or None,
         "period": settings["period"],
         "gpus": gpus,
         "revenue": public(revenue),
@@ -1673,6 +1777,12 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
             for row in out["revenue"]["periods"]:
                 for key in ("gamma_usd", "card_usd", "crypto_usd", *(f"{c}_usd" for c in CRYPTO)):
                     row.pop(key, None)
+        if not settings["show_contracts"]:
+            # No list of contracts: no contract named beside a buyback either.
+            out["buybacks"]["log"] = [{**e, "contract": None} for e in out["buybacks"]["log"]]
+            out["buybacks"]["earlier"] = {
+                **out["buybacks"]["earlier"],
+                "log": [{**e, "contract": None} for e in out["buybacks"]["earlier"]["log"]]}
         if settings["show_contracts"]:
             through = revenue["through"]
             out["contracts"] = public_contracts(

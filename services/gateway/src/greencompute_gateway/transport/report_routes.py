@@ -17,6 +17,8 @@ Staff (admin key), kept out of the public spec:
 - POST /platform/admin/farmers, PATCH /platform/admin/farmers/{id}
 - PUT  /platform/admin/machines/{node_id}: whose machine it is / hide it
 - GET  /platform/admin/buyback: what is owed and the commands for it
+- GET, POST /platform/admin/revenue-receipts, PATCH …/{id}: the payments
+  read back from the chain at the billing wallets (what crypto revenue is)
 - POST /platform/admin/treasury-buybacks/from-chain: record what came to
   the treasury wallet in one block, read from the chain;
 - POST /platform/admin/treasury-buybacks, PATCH and DELETE
@@ -30,7 +32,7 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import JSONResponse
 
 from greencompute_gateway.application import network_report as report
-from greencompute_gateway.application import treasury
+from greencompute_gateway.application import revenue_receipts, treasury
 from greencompute_gateway.transport.errors import coded
 
 router = APIRouter()
@@ -51,7 +53,7 @@ def _admin(authorization, x_api_key):
 def _call(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
-    except (report.ReportError, treasury.TreasuryError) as exc:
+    except (report.ReportError, treasury.TreasuryError, revenue_receipts.ReceiptError) as exc:
         raise coded(400, "invalid_request", str(exc)) from exc
 
 
@@ -301,6 +303,46 @@ def admin_record_treasury_buyback(
     wallet = treasury.canonical_wallet(report.get_settings(sf).get("treasury_wallet"))
     out = _call(treasury.record_by_staff, sf, payload, netuid=report.g.netuid(), wallet=wallet,
                 by=getattr(key, "user_id", None))
+    report._forget_cache()
+    return out
+
+
+@router.get("/platform/admin/revenue-receipts", include_in_schema=False)
+def admin_revenue_receipts(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """The payments read back from the chain at the billing wallets, with
+    what each was worth when it arrived."""
+    _admin(authorization, x_api_key)
+    return revenue_receipts.list_receipts(_sf())
+
+
+@router.post("/platform/admin/revenue-receipts", include_in_schema=False)
+def admin_import_revenue_receipts(
+    payload: dict,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """Record payments read back from the chain: {"receipts": [...],
+    "replace": false}. It changes what the revenue report counts and
+    credits nobody."""
+    _admin(authorization, x_api_key)
+    out = _call(revenue_receipts.import_receipts, _sf(), (payload or {}).get("receipts"),
+                replace=bool((payload or {}).get("replace")))
+    report._forget_cache()
+    return out
+
+
+@router.patch("/platform/admin/revenue-receipts/{receipt_id:path}", include_in_schema=False)
+def admin_update_revenue_receipt(
+    receipt_id: str,
+    payload: dict,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    _admin(authorization, x_api_key)
+    out = _found(_call(revenue_receipts.update_receipt, _sf(), receipt_id, payload), "receipt")
     report._forget_cache()
     return out
 

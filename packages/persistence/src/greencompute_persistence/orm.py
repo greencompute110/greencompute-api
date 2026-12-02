@@ -1241,8 +1241,57 @@ class TreasuryBuybackORM(Base):
     # while no TAO price could be had; staff fill it in, and until then the
     # purchase is listed but counts for nothing.
     usd_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # For alpha transferred in: the purchase behind it, when staff have
+    # traced it on chain. The buyback then counts on the day it was bought
+    # (`purchased_on`) for the TAO it cost (`cost_tao_rao`), with the
+    # purchase's transactions (`purchase_tx`, comma-separated) to check it
+    # by; `usd_cents` is that TAO's worth on that day. Without these a
+    # transfer in counts on the day it arrived for what it was worth then.
+    purchased_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    cost_tao_rao: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    purchase_tx: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # The contract whose revenue this buyback was made from, when staff say.
+    contract_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RevenueReceiptORM(Base):
+    """A payment that arrived on chain at one of our billing wallets (TAO or
+    alpha at the Bittensor deposit address, USDT or USDC at the EVM one),
+    valued in US dollars at the price of the moment it arrived. The revenue
+    report's crypto figures are these, so they can be checked against the
+    wallets. Written by the deposit watcher as it sees each transfer, and
+    read back from the chain for the time before it kept them (source
+    "chain"). A refund sent back out of a billing wallet is a row with a
+    negative amount. Never used to credit anybody: that is crypto_deposits."""
+
+    __tablename__ = "revenue_receipts"
+
+    # The same key the deposit log and the ledger use: "tao:<block>:<event>",
+    # "usdc-base:0x<tx>:<log index>".
+    receipt_id: Mapped[str] = mapped_column(String(300), primary_key=True)
+    currency: Mapped[str] = mapped_column(String(32), index=True)
+    tx_hash: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
+    # Who sent it (who it was sent to, for a refund) and which of our wallets.
+    counterparty: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    wallet: Mapped[str] = mapped_column(String(256))
+    amount_raw: Mapped[int] = mapped_column(BigInteger)
+    decimals: Mapped[int] = mapped_column(Integer)
+    block_number: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # The price of one token then, and what the payment was worth: negative
+    # for a refund. None while no price could be had: counts for nothing.
+    usd_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    usd_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # "watcher" (seen as it arrived) or "chain" (read back later).
+    source: Mapped[str] = mapped_column(String(16), default="watcher")
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # Staff: not revenue (our own test transfer, money moved between our
+    # wallets). Listed, never counted.
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

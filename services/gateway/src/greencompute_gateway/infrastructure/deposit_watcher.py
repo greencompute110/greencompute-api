@@ -752,6 +752,12 @@ def _treasury_alpha_in(events: list, wallet: str, want_netuid: int) -> list[tupl
                 transfers[xidx] = str(vals[0])   # (origin coldkey, dest coldkey, hotkey, origin netuid, dest netuid, tao)
             elif name == "staketransferred" and str(vals[0]) == wallet and int(vals[3]) == want_netuid:
                 own_out.add(xidx)        # the wallet sending its own alpha on (even to itself)
+            elif name == "stakeandhotkeytransferred" and str(vals[1]) == wallet and str(vals[0]) != wallet:
+                # A transfer that also changes the hotkey: (origin coldkey, destination coldkey,
+                # origin hotkey, destination hotkey, origin netuid, destination netuid, …)
+                transfers[xidx] = str(vals[0])
+            elif name == "stakeandhotkeytransferred" and str(vals[0]) == wallet and int(vals[4]) == want_netuid:
+                own_out.add(xidx)
             elif name == "stakeadded":
                 coldkey, hotkey, tao, alpha, netuid = str(vals[0]), str(vals[1]), int(vals[2]), int(vals[3]), int(vals[4])
                 if coldkey == wallet and netuid == want_netuid and alpha > 0 and xidx is not None:
@@ -778,6 +784,71 @@ def _extrinsic_hashes(substrate, block_hash) -> dict:
         }
     except Exception:
         return {}
+
+
+def _decimal(value):
+    """A share count as the chain stores it: {"mantissa", "exponent"} (a
+    decimal float), or a plain number in older runtimes. Exact."""
+    from fractions import Fraction
+
+    if isinstance(value, dict) and "mantissa" in value:
+        return Fraction(int(value["mantissa"])) * Fraction(10) ** int(value.get("exponent") or 0)
+    if isinstance(value, dict) and "bits" in value:
+        return Fraction(int(value["bits"]), 2**64)
+    return Fraction(int(value or 0))
+
+
+def read_treasury_holdings(substrate, wallet: str, netuid: int) -> dict:
+    """What the treasury wallet holds now: {"alpha_rao": its alpha on our
+    subnet across the hotkeys it is staked to, "tao_rao": its free TAO,
+    "block"}. A stake is a share of the hotkey's pool on the subnet, so its
+    alpha is shares / all shares x the pool's alpha. All read at one block."""
+    head = substrate.get_chain_head()
+    alpha = 0
+    for hotkey in substrate.query("SubtensorModule", "StakingHotkeys", [wallet], block_hash=head).value or []:
+        shares = _decimal(substrate.query("SubtensorModule", "AlphaV2", [hotkey, wallet, netuid], block_hash=head).value)
+        if shares <= 0:
+            continue
+        total = _decimal(substrate.query("SubtensorModule", "TotalHotkeySharesV2", [hotkey, netuid], block_hash=head).value)
+        pool = int(substrate.query("SubtensorModule", "TotalHotkeyAlpha", [hotkey, netuid], block_hash=head).value or 0)
+        if total > 0:
+            alpha += int(shares * pool / total)
+    account = substrate.query("System", "Account", [wallet], block_hash=head).value or {}
+    return {"alpha_rao": alpha, "tao_rao": int((account.get("data") or {}).get("free") or 0),
+            "block": substrate.get_block_number(head)}
+
+
+# When reading the treasury wallet's holdings last failed (time.monotonic):
+# a read that fails is not tried again on every tick.
+_holdings_failed_at: float | None = None
+
+
+def _refresh_treasury_holdings(substrate, session_factory, wallet: str, netuid: int, price) -> bool:
+    """Read what the treasury wallet holds, when what is kept has grown old,
+    and keep it with the prices of now. True unless the read failed. Never
+    raises: customers' deposits come first. After a failure it waits ten
+    minutes before trying again."""
+    global _holdings_failed_at
+    try:
+        from greencompute_gateway.application import network_report, treasury as treasury_app
+
+        failed = _holdings_failed_at
+        if failed is not None and time.monotonic() - failed < treasury_app.HOLDINGS_MAX_AGE_SECONDS:
+            return True
+        if not treasury_app.holdings_due(session_factory, wallet):
+            return True
+        held = read_treasury_holdings(substrate, wallet, netuid)
+        tao_usd, alpha_usd = price("tao"), price("alpha")
+        treasury_app.save_holdings(
+            session_factory, wallet=wallet, netuid=netuid, alpha_rao=held["alpha_rao"], tao_rao=held["tao_rao"],
+            alpha_in_tao=(alpha_usd / tao_usd) if tao_usd and alpha_usd else None, tao_usd=tao_usd, block=held["block"])
+        network_report._forget_cache()
+        _holdings_failed_at = None
+        return True
+    except Exception as exc:
+        _holdings_failed_at = time.monotonic()
+        log.warning("watcher bittensor: reading the treasury wallet's holdings failed: %s", exc)
+        return False
 
 
 def read_treasury_block(block_num: int, wallet: str, netuid: int) -> dict:
@@ -972,6 +1043,7 @@ def scan_bittensor(repo: BillingRepository) -> int:
     failures = []
     from_block = int(last_seen_str) if last_seen_str else None
     scanned_through = None
+    holdings_read = False
     for rpc_url in subtensor_urls():
         host = rpc_url.split("//")[-1].split("/")[0]
         substrate: SubstrateInterface | None = None
@@ -983,6 +1055,8 @@ def scan_bittensor(repo: BillingRepository) -> int:
             # Each endpoint only up to its own head: one that lags must never
             # be asked for blocks it doesn't have yet.
             safe_head = substrate.get_block_number(substrate.get_chain_head()) - 10  # reorg-safety buffer
+            if treasury_wallet and not holdings_read:
+                holdings_read = _refresh_treasury_holdings(substrate, session_factory, treasury_wallet, want_netuid, price)
             if from_block is None:
                 if safe_head <= 0:
                     failures.append(f"{host}: no usable head")

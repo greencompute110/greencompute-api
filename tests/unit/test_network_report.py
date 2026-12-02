@@ -12,6 +12,7 @@ shares (rounded down, never exact unless staff choose); statements and
 payments; and that every staff route needs an admin key."""
 import asyncio
 import json
+import time
 import types
 from datetime import UTC, datetime, timedelta
 
@@ -631,7 +632,8 @@ def test_buyback_is_the_treasury_wallets_purchases_plus_gamma(env):
     # Treasury: 0.5 TAO at $400 + $110.50 (the unvalued one counts for nothing). Gamma: the customer's $25.
     assert (out["treasury_buyback_usd"], out["treasury_buybacks"], out["gamma_usd"], out["buyback_usd"]) == (
         "310.50", 3, "25.00", "335.50")
-    assert out["treasury"] == {"wallet": WALLET, "netuid": 110, "tao": "1.25", "alpha": "49.5", "unvalued": 1}
+    assert out["treasury"] == {"wallet": WALLET, "netuid": 110, "tao": "1.25", "alpha": "49.5", "unvalued": 1,
+                               "holdings": None}
     # $600 of revenue not paid in gamma was ours to buy back; the treasury bought $310.50 of it.
     assert (out["to_buy_back_usd"], out["bought_back_usd"], out["outstanding_usd"]) == ("600.00", "310.50", "289.50")
     assert [(r["bought_on"], r["source"], r["tao"], r["usd"]) for r in out["log"]] == [
@@ -723,6 +725,20 @@ def test_alpha_that_comes_to_the_treasury_wallet_counts_bought_or_transferred_in
         (10, OTHER, 3 * G, 130 * G, 8, "bought", None),
     ]
     assert _treasury_alpha_in(events, WALLET, 51) == [(2, OTHER, 2 * G, 90 * G, 5, "bought", None)]
+    # A transfer that changes the hotkey on the way has an event of its own, with named fields.
+    moved = [
+        ev("StakeRemoved", 25, (SENDER, HK2, 92131928, 3743800000, 110, 0)),
+        added(25, tao=92131928, alpha=3743800000),
+        {"module_id": "SubtensorModule", "event_id": "StakeAndHotkeyTransferred", "extrinsic_idx": 25, "attributes": {
+            "origin_coldkey": SENDER, "destination_coldkey": WALLET, "origin_hotkey": HK2, "destination_hotkey": OTHER,
+            "origin_netuid": 110, "destination_netuid": 110, "tao_amount": 92131928}},
+        # ... and the wallet sending its own alpha away the same way brings nothing in.
+        added(26, tao=G, alpha=40 * G, hotkey=HK2),
+        {"module_id": "SubtensorModule", "event_id": "StakeAndHotkeyTransferred", "extrinsic_idx": 26, "attributes": {
+            "origin_coldkey": WALLET, "destination_coldkey": WALLET, "origin_hotkey": OTHER, "destination_hotkey": HK2,
+            "origin_netuid": 110, "destination_netuid": 110, "tao_amount": G}},
+    ]
+    assert _treasury_alpha_in(moved, WALLET, 110) == [(1, OTHER, 92131928, 3743800000, 25, "transferred", SENDER)]
     assert _treasury_alpha_in([], WALLET, 110) == []
     # The two purchases the treasury wallet made itself (8 June and 25 September 2026), as the chain gave them.
     june = [ev("StakeAdded", 23, (WALLET, OTHER, 37886000000, 4532179223395, 110, 19077409))]
@@ -1198,9 +1214,10 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     # nothing are left out or marked.
     assert public["contracts"] == [
         {"label": "Contract A", "term_months": None, "starts_on": "2026-11-01", "ends_on": None, "status": "active",
-         "gpu_label": "RTX 5090", "received_usd": "14600.00"},
+         "gpu_label": "RTX 5090", "received_usd": "14600.00", "bought_back_usd": "0.00",
+         "remaining_buyback_usd": "14600.00"},
         {"label": "Contract B", "term_months": None, "starts_on": "2026-11-10", "ends_on": None, "status": "active",
-         "gpu_label": "H100", "received_usd": "0.00"},
+         "gpu_label": "H100", "received_usd": "0.00", "bought_back_usd": "0.00", "remaining_buyback_usd": "0.00"},
     ]
     # Once it has ended, a contract that brought in money stays listed, as ended, under the same label.
     report.update_contract(env.sf, cid, {"ends_on": "2026-11-20"})
@@ -1449,3 +1466,462 @@ def test_the_public_report_gives_usd_totals_only(env, monkeypatch):
     assert shown["periods"][0]["gamma_usd"] == "7.00"
     with pytest.raises(report.ReportError):
         report.update_settings(env.sf, {"show_currencies": "yes"})
+
+
+# --- the owner's rules of 2 December 2026: totals, receipts, cost, contracts, holdings ------------
+
+
+def test_with_no_start_day_the_figures_are_totals_of_all_time(env):
+    """The revenue page shows total revenue and total buyback, not "since a
+    day": an empty `since` counts everything, and the periods start with
+    the first day anything came in."""
+    from greencompute_gateway.application import treasury
+
+    ledger(env, "old", 5_000, ref="stripe:cs_1", when=datetime(2026, 6, 1, 10, tzinfo=UTC))
+    ledger(env, "new", 700, ref="stripe:cs_2", when=datetime(2026, 11, 5, 10, tzinfo=UTC))
+    report.update_settings(env.sf, {"treasury_wallet": WALLET})
+    treasury.record_from_chain(env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=8_363_404, event_index=1,
+                               tx_hash="0x" + "cf" * 32, tao_rao=37_886_000_000, alpha_rao=4_532_179_223_395,
+                               tao_usd=213.87, when=datetime(2026, 6, 8, 17, 21, tzinfo=UTC))
+    # Counting from 1 November: the June payment and the June buyback are outside.
+    out = report.build(env.sf, admin=True, now=NOW)
+    assert (out["since"], out["revenue"]["total_usd"], out["buybacks"]["treasury_buyback_usd"]) == (
+        "2026-11-01", "7.00", "0.00")
+    assert out["buybacks"]["earlier"]["count"] == 1
+    # All time.
+    assert report.update_settings(env.sf, {"since": ""})["since"] == ""
+    out = report.build(env.sf, admin=True, now=NOW)
+    assert (out["since"], out["revenue"]["total_usd"], out["buybacks"]["treasury_buyback_usd"]) == (
+        None, "57.00", "8102.68")
+    assert out["buybacks"]["earlier"]["count"] == 0 and [r["bought_on"] for r in out["buybacks"]["log"]] == ["2026-06-08"]
+    # Quarters from the first payment's on, none counted part-way.
+    assert [(r["start"], r["usd"], r["counted_from"]) for r in out["revenue"]["periods"]] == [
+        ("2026-10-01", "7.00", None), ("2026-07-01", "0.00", None), ("2026-04-01", "50.00", None)]
+    assert report.buyback(env.sf, now=NOW)["since"] is None
+    public = report.build(env.sf, now=NOW)
+    assert public["since"] is None and public["revenue"]["total_usd"] == "57.00"
+    # A day again, through the API; nonsense is refused.
+    status, _ = call("PUT", "/platform/admin/report/settings", {"since": "soon"}, key="gk_admin")
+    assert status == 400
+    status, body = call("PUT", "/platform/admin/report/settings", {"since": None}, key="gk_admin")
+    assert status == 200 and body["since"] == ""
+    # Nothing at all yet: the period in progress, at zero.
+    report.update_settings(env.sf, {"excluded_user_ids": ["cust"]})
+    assert [(r["start"], r["usd"]) for r in report.build(env.sf, admin=True, now=NOW)["revenue"]["periods"]] == [
+        ("2026-10-01", "0.00")]
+
+
+def test_crypto_revenue_is_what_arrived_on_chain_at_its_value_then(env):
+    """Revenue in crypto is read from the billing wallets: each payment for
+    what it was worth when it arrived, once, whatever the account was
+    credited and whenever."""
+    from greencompute_gateway.application import revenue_receipts as receipts
+    from greencompute_persistence.orm import CryptoDepositORM
+
+    june = datetime(2026, 6, 3, 11, 50, tzinfo=UTC)
+    tx = "0x" + "a1" * 32
+    # The ledger: a TAO payment first credited to the wrong account and moved (two top-ups and an
+    # adjustment for one payment), one staff credited by hand a week late at another price, one from
+    # before anything was logged, a card payment, and a credit with no payment behind it.
+    ledger(env, "wrong", 212_300, ref="tao:8325762:522:reversed-misattrib", when=june, user="staff-test")
+    ledger(env, "undo", -212_300, kind="adjustment", when=june, user="staff-test")
+    ledger(env, "right", 212_300, ref="tao:8325762:522", when=june)
+    ledger(env, "byhand", 121_000, ref=f"manual:tao:{tx}", when=datetime(2026, 6, 16, 14, tzinfo=UTC))
+    ledger(env, "early", 500, ref="usdt-eth:0x" + "7f" * 32 + ":3", when=datetime(2026, 5, 29, 15, tzinfo=UTC))
+    ledger(env, "card", 1_000, ref="stripe:cs_live_1", when=june)
+    ledger(env, "gift", 50_000, when=june)
+    report.update_settings(env.sf, {"since": ""})
+
+    def total():
+        r = report.build(env.sf, admin=True, now=NOW)["revenue"]
+        return r["total_usd"], {c["currency"]: c["usd"] for c in r["by_currency"] if c["usd"] != "0.00"}
+
+    # Before anything is read from the chain: the ledger, with the moved credit counted once.
+    assert total() == ("3348.00", {"card": "10.00", "usdt": "5.00", "tao": "3333.00"})
+
+    status, out = call("POST", "/platform/admin/revenue-receipts", {"receipts": [
+        # 8.586325 TAO at $247.10 that hour = $2,121.68 (the account was credited $2,123).
+        {"receipt_id": "tao:8325762:522", "currency": "tao", "tx_hash": "0x" + "b2" * 32, "counterparty": OTHER,
+         "wallet": WALLET, "amount_raw": 8_586_325_000, "decimals": 9, "block_number": 8_325_762,
+         "received_at": "2026-06-03T11:50:00+00:00", "usd_price": 247.10},
+        # Arrived on 9 June worth $1,300.00; credited by hand on the 16th as $1,210.
+        {"receipt_id": "tao:8371000:17", "currency": "tao", "tx_hash": tx.upper().replace("0X", "0x"), "wallet": WALLET,
+         "amount_raw": 5_000_000_000, "decimals": 9, "received_at": "2026-06-09T08:00:00Z", "usd_price": 260.0},
+        # A payment nobody was credited for.
+        {"receipt_id": "usdc-base:0x" + "c3" * 32 + ":9", "currency": "usdc-base", "tx_hash": "0x" + "c3" * 32,
+         "wallet": "0xEa64", "amount_raw": 11_000_000, "decimals": 6, "received_at": "2026-05-28T19:18:00+00:00",
+         "usd_price": 1.0},
+        # A refund sent back out, and our own test transfer (not revenue).
+        {"receipt_id": "refund:tao:8600000:4", "currency": "tao", "wallet": WALLET, "amount_raw": -2_000_000_000,
+         "decimals": 9, "received_at": "2026-07-08T18:00:00+00:00", "usd_price": 250.0},
+        {"receipt_id": "usdt-base:0x" + "d4" * 32 + ":1", "currency": "usdt-base", "wallet": "0xEa64",
+         "amount_raw": 1_000_000, "decimals": 6, "received_at": "2026-05-22T20:52:00+00:00", "usd_price": 1.0,
+         "excluded": True, "note": "our own test"},
+        # No price could be had: listed, counts for nothing.
+        {"receipt_id": "alpha:9000000:1", "currency": "alpha", "wallet": WALLET, "amount_raw": 5_000_000_000,
+         "decimals": 9, "received_at": "2026-09-01T00:00:00+00:00"},
+    ]}, key="gk_admin")
+    assert status == 200 and out == {"given": 6, "added": 6, "replaced": 0, "unchanged": 0}
+    # TAO: 2,121.68 + 1,300.00 - 500.00 refunded. USDC: the uncredited $11. USDT: the early one, still
+    # from the ledger (no receipt for it). Card as before.
+    assert total() == ("2947.68", {"card": "10.00", "usdc": "11.00", "usdt": "5.00", "tao": "2921.68"})
+    # On the day it arrived, not the day it was credited.
+    days = {r["start"]: r["usd"] for r in report.build(env.sf, admin=True, now=NOW)["revenue"]["periods"]}
+    assert days == {"2026-10-01": "0.00", "2026-07-01": "-500.00", "2026-04-01": "3447.68"}
+
+    # The watcher's own log counts too, at the price it read as the payment arrived: once, whether the
+    # ledger credited it or not, and not a second time when the chain was read back as well.
+    with session_scope(env.sf) as s:
+        s.add(CryptoDepositORM(deposit_ref="alpha:9277544:296", currency="alpha", tx_hash="0x" + "e5" * 32, sender=OTHER,
+                               deposit_address=WALLET, amount_raw=20_000_000_000, decimals=9, block_number=9_277_544,
+                               usd_price=5.0, status="credited", user_id="cust", credited_cents=11_000,
+                               observed_at=datetime(2026, 10, 13, 23, 15, tzinfo=UTC)))
+        s.add(CryptoDepositORM(deposit_ref="tao:9400000:5", currency="tao", tx_hash="0x" + "f6" * 32, sender=OTHER,
+                               deposit_address=WALLET, amount_raw=1_000_000_000, decimals=9, block_number=9_400_000,
+                               usd_price=200.0, status="unmatched", observed_at=datetime(2026, 11, 1, tzinfo=UTC)))
+        s.add(CryptoDepositORM(deposit_ref="tao:9400001:5", currency="tao", tx_hash="0x" + "07" * 32, sender=OTHER,
+                               deposit_address=WALLET, amount_raw=10, decimals=9, block_number=9_400_001,
+                               usd_price=200.0, status="ignored", observed_at=datetime(2026, 11, 1, tzinfo=UTC)))
+        s.add(CryptoDepositORM(deposit_ref="tao:8325762:522", currency="tao", tx_hash="0x" + "b2" * 32, sender=OTHER,
+                               deposit_address=WALLET, amount_raw=8_586_325_000, decimals=9, block_number=8_325_762,
+                               usd_price=999.0, status="credited", user_id="cust",
+                               observed_at=datetime(2026, 6, 3, 11, 50, tzinfo=UTC)))
+        s.add(CryptoDepositORM(deposit_ref="gamma:110:0:x", currency="gamma", tx_hash=None, sender=OTHER,
+                               deposit_address=OTHER, amount_raw=1_000_000_000, decimals=9, block_number=9_600_000,
+                               usd_price=1.0, status="credited", user_id="cust",
+                               observed_at=datetime(2026, 11, 20, tzinfo=UTC)))
+    ledger(env, "alpha-credit", 11_000, ref="alpha:9277544:296", when=datetime(2026, 10, 13, 23, 15, tzinfo=UTC))
+    report._forget_cache()
+    # + 20 alpha at $5 = $100 (credited $110 with its bonus), + 1 TAO at $200 nobody claimed yet.
+    assert total() == ("3247.68", {"card": "10.00", "usdc": "11.00", "usdt": "5.00", "tao": "3121.68", "alpha": "100.00"})
+    # An account left out of the report takes its payments with it.
+    report.update_settings(env.sf, {"excluded_user_ids": ["cust"]})
+    assert total()[1].get("alpha") is None
+    report.update_settings(env.sf, {"excluded_user_ids": []})
+
+    # Staff see the receipts and can say one is not revenue, or correct its price.
+    status, listed = call("GET", "/platform/admin/revenue-receipts", key="gk_admin")
+    assert status == 200 and (listed["count"], listed["counted"], listed["usd"]) == (6, 4, "2932.68")
+    assert listed["receipts"][0]["receipt_id"] == "alpha:9000000:1" and listed["receipts"][0]["usd"] is None
+    status, row = call("PATCH", "/platform/admin/revenue-receipts/alpha:9000000:1", {"usd_price": 4.0}, key="gk_admin")
+    assert status == 200 and row["usd"] == "20.00"
+    status, row = call("PATCH", "/platform/admin/revenue-receipts/tao:8371000:17", {"excluded": True, "note": "ours"},
+                       key="gk_admin")
+    assert status == 200 and row["excluded"] is True
+    # The hand credit of that payment does not come back through the ledger: the payment is known.
+    assert total()[1]["tao"] == "1821.68" and total()[1]["alpha"] == "120.00"
+    # Given again, nothing changes; with replace, it does.
+    again = {"receipts": [{"receipt_id": "tao:8371000:17", "currency": "tao", "wallet": WALLET, "tx_hash": tx,
+                           "amount_raw": 5_000_000_000, "decimals": 9, "received_at": "2026-06-09T08:00:00Z",
+                           "usd_price": 100.0}]}
+    assert call("POST", "/platform/admin/revenue-receipts", again, key="gk_admin")[1]["unchanged"] == 1
+    assert call("POST", "/platform/admin/revenue-receipts", {**again, "replace": True}, key="gk_admin")[1]["replaced"] == 1
+    # What staff said of it stays (it is still not revenue, with its note) until they say otherwise.
+    status, listed = call("GET", "/platform/admin/revenue-receipts", key="gk_admin")
+    kept = next(r for r in listed["receipts"] if r["receipt_id"] == "tao:8371000:17")
+    assert (kept["excluded"], kept["note"], kept["usd"]) == (True, "ours", "500.00")
+    assert total()[1]["tao"] == "1821.68"
+    assert call("PATCH", "/platform/admin/revenue-receipts/tao:8371000:17", {"excluded": False}, key="gk_admin")[0] == 200
+    assert total()[1]["tao"] == "2321.68"
+    # Only staff, and only well-formed receipts.
+    assert call("GET", "/platform/admin/revenue-receipts", key="gk_user")[0] in (401, 403)
+    assert call("POST", "/platform/admin/revenue-receipts", again)[0] in (401, 403)
+    assert call("PATCH", "/platform/admin/revenue-receipts/nope", {"excluded": True}, key="gk_admin")[0] == 404
+    assert call("PATCH", "/platform/admin/revenue-receipts/alpha:9000000:1", {"amount_raw": 1}, key="gk_admin")[0] == 400
+    for bad in ({}, {"receipts": []}, {"receipts": [{"receipt_id": "x"}]},
+                {"receipts": [{**again["receipts"][0], "amount_raw": 0}]},
+                {"receipts": [{**again["receipts"][0], "received_at": "2999-01-01T00:00:00Z"}]},
+                {"receipts": [{**again["receipts"][0], "usd_price": -1}]},
+                # Not a transaction hash; an amount beyond what can be kept; one id twice, in another case.
+                {"receipts": [{**again["receipts"][0], "tx_hash": "0x"}]},
+                {"receipts": [{**again["receipts"][0], "receipt_id": "big", "amount_raw": 10**19, "decimals": 18}]},
+                {"receipts": [again["receipts"][0], {**again["receipts"][0], "receipt_id": "TAO:8371000:17"}]},
+                {"receipts": [again["receipts"][0], again["receipts"][0]]}):
+        assert call("POST", "/platform/admin/revenue-receipts", bad, key="gk_admin")[0] == 400, bad
+    assert receipts.base_currency("usdc-base") == "usdc" and receipts.base_currency("doge") == "other"
+    # The same payment given again with its id in another case is the one already there.
+    upper = {"receipts": [{**again["receipts"][0], "receipt_id": "TAO:8371000:17"}]}
+    assert call("POST", "/platform/admin/revenue-receipts", upper, key="gk_admin")[1] == {
+        "given": 1, "added": 0, "replaced": 0, "unchanged": 1}
+
+
+def test_every_crypto_payment_counts_once_and_none_counts_for_nothing(env):
+    """The corners of counting crypto where it arrived: a payment logged
+    with no price, two transfers in one transaction, an excluded account's
+    payment read back from the chain, and a top-up nothing else knows."""
+    from greencompute_persistence.orm import CryptoDepositORM
+
+    report.update_settings(env.sf, {"since": ""})
+    day = datetime(2026, 10, 20, 12, tzinfo=UTC)
+
+    def crypto():
+        r = report.build(env.sf, admin=True, now=NOW)["revenue"]
+        return {c["currency"]: c["usd"] for c in r["by_currency"] if c["usd"] != "0.00"}
+
+    def deposit(ref, currency, tx, raw, decimals, price, user="cust", status="credited"):
+        with session_scope(env.sf) as s:
+            s.add(CryptoDepositORM(deposit_ref=ref, currency=currency, tx_hash=tx, sender=OTHER, deposit_address=WALLET,
+                                   amount_raw=raw, decimals=decimals, block_number=9_300_000, usd_price=price,
+                                   status=status, user_id=user, observed_at=day))
+        report._forget_cache()
+
+    # Credited while no price could be read: the log can't value it, so the ledger's $200 credit counts.
+    ledger(env, "noprice", 20_000, ref="tao:9500000:3", when=day)
+    deposit("tao:9500000:3", "tao", "0x" + "11" * 32, 1 * G, 9, None)
+    assert crypto() == {"tao": "200.00"}
+
+    # Two transfers in one transaction, both logged and both credited: $100 and $50, not one of them.
+    batch = "0x" + "22" * 32
+    for index, cents in ((5, 10_000), (7, 5_000)):
+        ledger(env, f"batch{index}", cents, ref=f"usdc-base:{batch}:{index}", when=day)
+        deposit(f"usdc-base:{batch}:{index}", "usdc-base", batch, cents * 10_000, 6, 1.0)
+    assert crypto() == {"tao": "200.00", "usdc": "150.00"}
+    # A third top-up of that transaction that the log never saw still counts, from the ledger.
+    ledger(env, "batch9", 2_500, ref=f"usdc-base:{batch}:9", when=day)
+    assert crypto() == {"tao": "200.00", "usdc": "175.00"}
+
+    # An excluded account's payment stays out when the same payment is read back from the chain
+    # (a receipt doesn't say whose it was): by the log's account, and by the ledger's.
+    theirs = "0x" + "33" * 32
+    ledger(env, "team", 30_000, ref=f"usdt-eth:{theirs}:4", when=day, user="team")
+    deposit(f"usdt-eth:{theirs}:4", "usdt-eth", theirs, 300_000_000, 6, 1.0, user="team")
+    byhand = "0x" + "44" * 32
+    ledger(env, "team2", 7_000, ref=f"manual:tao:{byhand}", when=day, user="team")
+    report.update_settings(env.sf, {"excluded_user_ids": ["team"]})
+    assert crypto() == {"tao": "200.00", "usdc": "175.00"}
+    status, _ = call("POST", "/platform/admin/revenue-receipts", {"receipts": [
+        {"receipt_id": f"chain:usdt-eth:{theirs}:4", "currency": "usdt-eth", "tx_hash": theirs, "wallet": "0xEa64",
+         "amount_raw": 300_000_000, "decimals": 6, "received_at": "2026-10-20T12:00:00Z", "usd_price": 1.0},
+        {"receipt_id": "chain:tao:9300000:8", "currency": "tao", "tx_hash": byhand, "wallet": WALLET,
+         "amount_raw": 300_000_000, "decimals": 9, "received_at": "2026-10-20T12:00:00Z", "usd_price": 230.0},
+    ]}, key="gk_admin")
+    assert status == 200 and crypto() == {"tao": "200.00", "usdc": "175.00"}
+    # Counted again when the account is: once each, at what arrived (0.3 TAO at $230 = $69, not the $70 credit).
+    report.update_settings(env.sf, {"excluded_user_ids": []})
+    assert crypto() == {"tao": "269.00", "usdc": "175.00", "usdt": "300.00"}
+
+
+def test_all_time_lists_every_period_so_the_rows_add_up(env):
+    """By week, the page lists half a year when it counts from a day; as
+    totals of all time it lists every week, so the rows add up."""
+    ledger(env, "old", 5_000, ref="stripe:cs_old", when=datetime(2026, 3, 3, 12, tzinfo=UTC))
+    ledger(env, "new", 700, ref="stripe:cs_new", when=datetime(2026, 11, 3, 12, tzinfo=UTC))
+    report.update_settings(env.sf, {"since": "", "period": "week"})
+    revenue = report.build(env.sf, admin=True, now=NOW)["revenue"]
+    assert revenue["total_usd"] == "57.00"
+    assert sum(float(p["usd"]) for p in revenue["periods"]) == 57.0 and len(revenue["periods"]) > 26
+    assert report.build(env.sf, admin=True, now=NOW)["buybacks"]["earlier"]["before"] is None
+
+
+def test_a_transfer_in_counts_for_what_its_purchase_cost(env):
+    """Alpha bought elsewhere on 6 November and sent to the treasury wallet
+    on 1 December: the buyback is the 6 November purchase, for the TAO and
+    the dollars it cost then, not what the alpha was worth on arrival."""
+    from greencompute_gateway.application import treasury
+
+    report.update_settings(env.sf, {"treasury_wallet": WALLET, "since": ""})
+    sender = "5DpJzScXWjAeqmXENGBVymH5bUUQe6NPragB4Bx3D1x2HkFJ"
+    treasury.record_from_chain(
+        env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=9_628_340, event_index=162, tx_hash="0x" + "56" * 32,
+        tao_rao=121_340_483_903, alpha_rao=5_503_295_132_163, tao_usd=183.17,
+        when=datetime(2026, 12, 1, 16, 55, tzinfo=UTC), kind="transferred", origin=sender)
+    treasury.record_from_chain(env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=9_145_513, event_index=262,
+                               tx_hash="0x" + "e0" * 32, tao_rao=40_149_190_000, alpha_rao=2_736_151_001_172,
+                               tao_usd=296.28, when=datetime(2026, 9, 25, 15, 5, tzinfo=UTC))
+    path = "/platform/admin/treasury-buybacks/chain:9628340:162"
+    buys = ["0x" + "d8" * 32, "0x" + "6E" * 32]
+    status, row = call("PATCH", path, {"purchased_on": "2026-11-06", "cost_tao": 145.989657, "usd": 33032.07,
+                                       "purchase_tx": buys}, key="gk_admin")
+    assert status == 200
+    assert (row["bought_on"], row["received_on"], row["tao"], row["tao_on_arrival"], row["usd"], row["alpha"]) == (
+        "2026-11-06", "2026-12-01", "145.989657", "121.340483903", "33032.07", "5,503.295132163")
+    assert row["purchase_tx"] == ["0x" + "d8" * 32, "0x" + "6e" * 32] and row["tx_hash"] == "0x" + "56" * 32
+    out = report.build(env.sf, now=JANUARY)["buybacks"]
+    # The total is the cost of each buyback when it was made: 33,032.07 + 40.14919 TAO x $296.28.
+    assert (out["treasury_buyback_usd"], out["treasury"]["tao"]) == ("44927.47", "186.138847")
+    assert [(r["bought_on"], r["received_on"], r["kind"], r["tao"], r["usd"], r["purchase_tx"]) for r in out["log"]] == [
+        ("2026-11-06", "2026-12-01", "transferred", "145.989657", "33032.07", ["0x" + "d8" * 32, "0x" + "6e" * 32]),
+        ("2026-09-25", None, "bought", "40.14919", "11895.40", [])]
+    # It belongs to the day it was bought: counting from 10 November leaves it with the earlier ones.
+    report.update_settings(env.sf, {"since": "2026-11-10"})
+    out = report.build(env.sf, now=JANUARY)["buybacks"]
+    assert (out["treasury_buybacks"], out["earlier"]["count"], out["earlier"]["usd"]) == (0, 2, "44927.47")
+    report.update_settings(env.sf, {"since": ""})
+    # A purchase can't come after the transfer; hashes must be hashes; a bought row has no purchase behind it.
+    assert call("PATCH", path, {"purchased_on": "2026-12-02"}, key="gk_admin")[0] == 400
+    # Nor from before the chain existed (it would fall out of every total).
+    assert call("PATCH", path, {"purchased_on": "1999-01-01"}, key="gk_admin")[0] == 400
+    # The cost and its worth in dollars are given together, so the row never shows one day's TAO at another's value.
+    assert call("PATCH", path, {"cost_tao": 150}, key="gk_admin")[0] == 400
+    assert call("PATCH", path, {"cost_tao": None}, key="gk_admin")[0] == 400
+    assert call("PATCH", path, {"purchase_tx": "0x12"}, key="gk_admin")[0] == 400
+    assert call("PATCH", path, {"purchase_tx": ["0x" + "aa" * 32] * 5}, key="gk_admin")[0] == 400
+    assert call("PATCH", path, {"cost_tao": 0}, key="gk_admin")[0] == 400
+    assert call("PATCH", path, {"tao": 5}, key="gk_admin")[0] == 400               # the chain said that one
+    assert call("PATCH", "/platform/admin/treasury-buybacks/chain:9145513:262", {"cost_tao": 1}, key="gk_admin")[0] == 400
+    # Taken off again, it counts on arrival for what the chain valued it at.
+    status, row = call("PATCH", path, {"purchased_on": None, "cost_tao": None, "purchase_tx": "", "usd": 22225.94},
+                       key="gk_admin")
+    assert status == 200 and (row["bought_on"], row["received_on"], row["tao"], row["tao_on_arrival"], row["purchase_tx"]) == (
+        "2026-12-01", None, "121.340483903", None, [])
+
+
+def test_contracts_are_ongoing_or_closed_with_what_was_bought_back_from_them(env):
+    """For each contract: what it paid, what was bought back from it and,
+    while it is ongoing, what is still to be bought back (its value over
+    the term less what was bought back)."""
+    from greencompute_gateway.application import treasury
+
+    report.update_settings(env.sf, {"treasury_wallet": WALLET, "since": ""})
+    # A year at $5,000 a month, six payments in; one that ran three months and closed; one with no end.
+    ongoing = report.create_contract(env.sf, {"name": "Subnet nine", "gpu_model": "rtx5090", "gpu_count": 16,
+                                              "monthly_usd": 5000, "starts_on": "2026-06-01", "ends_on": "2027-05-31"})
+    closed = report.create_contract(env.sf, {"name": "Lab", "gpu_model": "h100", "gpu_count": 8, "monthly_usd": 2000,
+                                             "starts_on": "2026-03-01", "ends_on": "2026-05-31"})
+    rolling = report.create_contract(env.sf, {"name": "Rolling", "gpu_model": "rtx4090", "gpu_count": 4,
+                                              "monthly_usd": 1000, "starts_on": "2026-10-01"})
+    for month in (6, 7, 8, 9, 10, 11):
+        report.record_contract_payment(env.sf, ongoing["contract_id"], received_on=f"2026-{month:02d}-02", amount_usd=5000)
+    for month in (3, 4, 5):
+        report.record_contract_payment(env.sf, closed["contract_id"], received_on=f"2026-{month:02d}-02", amount_usd=2000)
+    report.record_contract_payment(env.sf, rolling["contract_id"], received_on="2026-10-02", amount_usd=1000)
+    report.record_contract_payment(env.sf, rolling["contract_id"], received_on="2026-11-02", amount_usd=1000)
+    for block, day, tao, price in ((8_363_404, datetime(2026, 6, 8, tzinfo=UTC), 40 * G, 200.0),
+                                   (9_145_513, datetime(2026, 9, 25, tzinfo=UTC), 40 * G, 300.0),
+                                   (9_300_000, datetime(2026, 10, 20, tzinfo=UTC), 5 * G, 300.0)):
+        treasury.record_from_chain(env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=block, event_index=1,
+                                   tx_hash=f"0x{block:064x}", tao_rao=tao, alpha_rao=1000 * G, tao_usd=price, when=day)
+    # Staff say which contract each buyback was made from: on rows read from the chain too.
+    for block in (8_363_404, 9_145_513):
+        status, row = call("PATCH", f"/platform/admin/treasury-buybacks/chain:{block}:1",
+                           {"contract_id": ongoing["contract_id"]}, key="gk_admin")
+        assert status == 200 and row["contract_id"] == ongoing["contract_id"]
+    assert call("PATCH", "/platform/admin/treasury-buybacks/chain:9300000:1", {"contract_id": "nope"}, key="gk_admin")[0] == 400
+    status, row = call("POST", "/platform/admin/treasury-buybacks", {"bought_on": "2026-05-20", "tao": 10, "usd": 2500,
+                                                                     "contract_id": closed["contract_id"]}, key="gk_admin")
+    assert status == 200 and row["contract_id"] == closed["contract_id"]
+
+    public = report.build(env.sf, now=NOW)
+    assert [(c["label"], c["status"], c["received_usd"], c["bought_back_usd"], c["remaining_buyback_usd"])
+            for c in public["contracts"]] == [
+        # $60,000 over the year, $20,000 bought back: $40,000 still to come.
+        ("Contract A", "active", "30000.00", "20000.00", "40000.00"),
+        # Closed: paid $6,000, $2,500 bought back; nothing more to come.
+        ("Contract B", "ended", "6000.00", "2500.00", None),
+        # No end, so no value: what it has paid so far, none of it bought back yet.
+        ("Contract C", "active", "2000.00", "0.00", "2000.00"),
+    ]
+    assert not [c for c in public["contracts"] if "name" in c or "value_usd" in c or "gpu_count" in c]
+    # Each buyback says which contract it was made from, by the public label.
+    assert [(r["bought_on"], r["contract"]) for r in public["buybacks"]["log"]] == [
+        ("2026-10-20", None), ("2026-09-25", "Contract A"), ("2026-06-08", "Contract A"), ("2026-05-20", "Contract B")]
+    # Staff see the same on each contract.
+    staff = {c["name"]: c for c in report.list_contracts(env.sf, today=NOW.date())}
+    assert (staff["Subnet nine"]["bought_back_usd"], staff["Subnet nine"]["remaining_buyback_usd"]) == ("20000.00", "40000.00")
+    assert (staff["Lab"]["bought_back_usd"], staff["Rolling"]["remaining_buyback_usd"]) == ("2500.00", "2000.00")
+    # Counting from a day, a contract's buybacks are counted from that day too, as its payments are.
+    report.update_settings(env.sf, {"since": "2026-09-01"})
+    dated = report.build(env.sf, now=NOW)
+    assert [(c["label"], c["received_usd"], c["bought_back_usd"]) for c in dated["contracts"]] == [
+        ("Contract A", "15000.00", "12000.00"), ("Contract C", "2000.00", "0.00")]
+    assert dated["buybacks"]["treasury_buyback_usd"] == "13500.00"
+    report.update_settings(env.sf, {"since": ""})
+    # With the list of contracts off, no buyback names a contract either.
+    report.update_settings(env.sf, {"show_contracts": False})
+    hidden = report.build(env.sf, now=NOW)
+    assert "contracts" not in hidden and {r["contract"] for r in hidden["buybacks"]["log"]} == {None}
+    assert {r["contract"] for r in report.build(env.sf, admin=True, now=NOW)["buybacks"]["log"]} == {
+        None, "Contract A", "Contract B"}
+    report.update_settings(env.sf, {"show_contracts": True})
+    # Taken off a contract again.
+    status, row = call("PATCH", "/platform/admin/treasury-buybacks/chain:8363404:1", {"contract_id": None}, key="gk_admin")
+    assert status == 200 and row["contract_id"] is None
+    assert report.build(env.sf, now=NOW)["contracts"][0]["bought_back_usd"] == "12000.00"
+    # Buybacks of a wallet that is no longer the treasury's don't count for a contract, as they don't anywhere.
+    report.update_settings(env.sf, {"treasury_wallet": OTHER})
+    assert report.build(env.sf, now=NOW)["contracts"][0]["bought_back_usd"] == "0.00"
+
+
+def test_the_treasury_wallets_holdings_are_shown_beside_the_buybacks(env, monkeypatch):
+    """What the wallet holds now (alpha, TAO, and their worth now) is read
+    from the chain every few minutes. It is never the buyback figure: that
+    is what each buyback cost when it was made."""
+    from fractions import Fraction
+
+    from greencompute_gateway.application import treasury
+    from greencompute_gateway.infrastructure import deposit_watcher
+
+    monkeypatch.setattr(deposit_watcher, "_holdings_failed_at", None)
+    report.update_settings(env.sf, {"treasury_wallet": WALLET, "since": ""})
+    treasury.record_from_chain(env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=9_145_513, event_index=1,
+                               tx_hash="0x" + "e0" * 32, tao_rao=40 * G, alpha_rao=2_736 * G, tao_usd=300.0,
+                               when=datetime(2026, 9, 25, tzinfo=UTC))
+    assert report.build(env.sf, now=NOW)["buybacks"]["treasury"]["holdings"] is None
+    assert treasury.holdings_due(env.sf, WALLET) is True and treasury.holdings_due(env.sf, None) is False
+
+    # The chain: two stakes, each a share of its hotkey's pool, and 8.79 free TAO.
+    hk2 = "5CszMVts9ueMUSKdAwLFSLT7u4oyxN7fUBpo8Z3ETw1ggMUV"
+    state = {
+        ("SubtensorModule", "StakingHotkeys", (WALLET,)): [OTHER, hk2],
+        ("SubtensorModule", "AlphaV2", (OTHER, WALLET, 110)): {"mantissa": 25, "exponent": 10},       # 2.5e11 shares
+        ("SubtensorModule", "TotalHotkeySharesV2", (OTHER, 110)): {"mantissa": 1, "exponent": 12},     # of 1e12
+        ("SubtensorModule", "TotalHotkeyAlpha", (OTHER, 110)): 32_000 * G,                              # -> 8,000 alpha
+        ("SubtensorModule", "AlphaV2", (hk2, WALLET, 110)): {"mantissa": 5, "exponent": 11},            # all of it
+        ("SubtensorModule", "TotalHotkeySharesV2", (hk2, 110)): {"mantissa": 5, "exponent": 11},
+        ("SubtensorModule", "TotalHotkeyAlpha", (hk2, 110)): 5_500 * G,                                 # -> 5,500 alpha
+        ("System", "Account", (WALLET,)): {"nonce": 2, "data": {"free": 8_790_000_000}},
+    }
+
+    class Chain:
+        def get_chain_head(self):
+            return "0xhead"
+
+        def get_block_number(self, _hash):
+            return 9_635_800
+
+        def query(self, module, name, params, block_hash=None):
+            assert block_hash == "0xhead"
+            return types.SimpleNamespace(value=state.get((module, name, tuple(params))))
+
+    assert deposit_watcher.read_treasury_holdings(Chain(), WALLET, 110) == {
+        "alpha_rao": 13_500 * G, "tao_rao": 8_790_000_000, "block": 9_635_800}
+    assert deposit_watcher._decimal({"mantissa": 383464890365525232807, "exponent": -8}) == Fraction(
+        383464890365525232807, 10**8)
+    # Kept with the prices of the moment: alpha at $4.60 and TAO at $200, so 0.023 TAO an alpha.
+    prices = {"tao": 200.0, "alpha": 4.6}
+    assert deposit_watcher._refresh_treasury_holdings(Chain(), env.sf, WALLET, 110, prices.get) is True
+    held = report.build(env.sf, now=NOW)["buybacks"]["treasury"]["holdings"]
+    # 13,500 alpha x 0.023 = 310.5 TAO; with the 8.79 TAO, 319.29 TAO at $200.
+    assert (held["alpha"], held["alpha_in_tao"], held["tao"], held["usd"], held["block"]) == (
+        "13,500", "310.5", "8.79", "63858.00", 9_635_800)
+    # The buyback is still what it cost: 40 TAO at $300.
+    assert report.build(env.sf, now=NOW)["buybacks"]["treasury_buyback_usd"] == "12000.00"
+    # Fresh, so not read again; a failing read is swallowed; with no price there is no worth.
+    assert treasury.holdings_due(env.sf, WALLET) is False
+
+    class Broken(Chain):
+        def query(self, *a, **k):
+            raise RuntimeError("socket closed")
+
+    monkeypatch.setattr(treasury, "HOLDINGS_MAX_AGE_SECONDS", 0)
+    assert deposit_watcher._refresh_treasury_holdings(Broken(), env.sf, WALLET, 110, prices.get) is False
+    assert deposit_watcher._refresh_treasury_holdings(Chain(), env.sf, WALLET, 110, lambda c: None) is True
+    held = report.build(env.sf, now=NOW)["buybacks"]["treasury"]["holdings"]
+    assert (held["alpha"], held["alpha_in_tao"], held["usd"]) == ("13,500", None, None)
+    # After a read that failed, the next ticks leave the chain alone for ten minutes.
+    monkeypatch.setattr(treasury, "HOLDINGS_MAX_AGE_SECONDS", 600)
+    monkeypatch.setattr(treasury, "holdings_due", lambda *a, **k: True)
+    assert deposit_watcher._refresh_treasury_holdings(Broken(), env.sf, WALLET, 110, prices.get) is False
+
+    class Untouched(Chain):
+        def get_chain_head(self):
+            raise AssertionError("read again too soon")
+
+    assert deposit_watcher._refresh_treasury_holdings(Untouched(), env.sf, WALLET, 110, prices.get) is True
+    monkeypatch.setattr(deposit_watcher, "_holdings_failed_at", time.monotonic() - 601)
+    assert deposit_watcher._refresh_treasury_holdings(Chain(), env.sf, WALLET, 110, prices.get) is True
+    assert report.build(env.sf, now=NOW)["buybacks"]["treasury"]["holdings"]["usd"] == "63858.00"
+    monkeypatch.undo()
+    # Another wallet's holdings are never shown for this one.
+    report.update_settings(env.sf, {"treasury_wallet": OTHER})
+    assert report.build(env.sf, now=NOW)["buybacks"]["treasury"]["holdings"] is None

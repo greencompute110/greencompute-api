@@ -29,6 +29,18 @@ Where the entries come from:
 Sales are not taken off: the wallet may sell alpha for other reasons (to pay
 farmers in USD), and a buyback already made stays made.
 
+A buyback counts for what it cost when it was made, never for what the
+alpha is worth now. For alpha transferred in, that is the purchase behind
+it: once staff have traced it on chain they give the day it was bought, the
+TAO it cost and its transactions (`purchased_on`, `cost_tao`,
+`purchase_tx`), and the entry counts on that day for that cost. Until then
+it counts on the day it arrived for what it was worth then.
+
+What the wallet holds now (its alpha on our subnet, its TAO and what both
+are worth) is read from the chain by the deposit watcher every few minutes
+and kept in key-value state (`save_holdings`, `holdings`): shown beside
+the buybacks, never added to them.
+
 The wallet is a setting of the report (network_report settings
 `treasury_wallet`). Nobody at Green Compute holds its key.
 """
@@ -38,10 +50,12 @@ import logging
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
+import json
+
 from sqlalchemy import select
 
 from greencompute_persistence import session_scope
-from greencompute_persistence.orm import TreasuryBuybackORM
+from greencompute_persistence.orm import ContractORM, KeyValueStateORM, TreasuryBuybackORM
 
 log = logging.getLogger(__name__)
 
@@ -73,20 +87,40 @@ def _amount(raw: int) -> str:
     return ("-" if raw < 0 else "") + text
 
 
+def _day_of(row: TreasuryBuybackORM) -> date:
+    """The day the buyback was made: the purchase behind a transfer in when
+    it is known, else the day the alpha came to the wallet."""
+    return row.purchased_on or row.bought_on
+
+
+def _cost_rao(row: TreasuryBuybackORM) -> int:
+    """The TAO it cost: the purchase's when it is known, else the TAO the
+    chain gave for it as it came to the wallet."""
+    return row.cost_tao_rao if row.cost_tao_rao is not None else row.tao_rao
+
+
 def _out(row: TreasuryBuybackORM) -> dict:
+    traced = row.purchased_on is not None or row.cost_tao_rao is not None
     return {
         "buyback_id": row.buyback_id,
         "source": row.source,
         "kind": row.kind or "bought",
         "origin": row.origin,
-        "bought_on": row.bought_on.isoformat(),
+        "bought_on": _day_of(row).isoformat(),
+        # For a transfer in whose purchase is known: the day it came to the wallet.
+        "received_on": row.bought_on.isoformat() if row.purchased_on else None,
         "wallet": row.wallet,
         "hotkey": row.hotkey,
         "block": row.block_number,
         "tx_hash": row.tx_hash,
-        "tao": _amount(row.tao_rao),
+        # The purchase's transactions, to check its cost by.
+        "purchase_tx": [h for h in (row.purchase_tx or "").split(",") if h],
+        "tao": _amount(_cost_rao(row)),
+        # What the chain valued it at as it came to the wallet, when the cost is the purchase's.
+        "tao_on_arrival": _amount(row.tao_rao) if traced else None,
         "alpha": _amount(row.alpha_rao),
         "usd": None if row.usd_cents is None else f"{row.usd_cents / 100:.2f}",
+        "contract_id": row.contract_id,
         "note": row.note or "",
     }
 
@@ -168,11 +202,18 @@ def record_block(session_factory, *, netuid: int, wallet: str | None, block, tao
             "recorded": sum(1 for r in recorded if r["new"]), "entries": recorded}
 
 
+# No buyback is older than the chain it was made on.
+EARLIEST_DAY = date(2021, 1, 1)
+
+
 def _day(value, field: str) -> date:
     try:
-        return date.fromisoformat(str(value))
+        day = date.fromisoformat(str(value))
     except ValueError:
         raise TreasuryError(f"{field} must be a date, YYYY-MM-DD") from None
+    if day < EARLIEST_DAY:
+        raise TreasuryError(f"{field} can't be before {EARLIEST_DAY.isoformat()}")
+    return day
 
 
 def _rao(value, field: str, *, required: bool) -> int:
@@ -228,24 +269,55 @@ def record_by_staff(session_factory, values: dict, *, netuid: int, wallet: str |
         created_at=datetime.now(UTC),
     )
     with session_scope(session_factory) as session:
+        row.contract_id = _contract(session, values.get("contract_id"))
         session.add(row)
         session.flush()
         return _out(row)
 
 
+def _contract(session, value) -> str | None:
+    """The contract a buyback was made from: optional, but a real one if given."""
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or session.get(ContractORM, value) is None:
+        raise TreasuryError("no such contract")
+    return value
+
+
+def _purchase_tx(value) -> str | None:
+    """The purchase's transactions: one hash or a few, as a list or
+    comma-separated text."""
+    items = value if isinstance(value, list) else str(value or "").replace(" ", ",").split(",")
+    hashes = [str(h).strip() for h in items if str(h).strip()]
+    for h in hashes:
+        if not (h.startswith("0x") and len(h) == 66 and all(c in "0123456789abcdefABCDEF" for c in h[2:])):
+            raise TreasuryError("purchase_tx must be transaction hashes (0x and 64 hex characters)")
+    if len(hashes) > 4:
+        raise TreasuryError("purchase_tx takes at most 4 transactions")
+    return ",".join(h.lower() for h in hashes) or None
+
+
 def update(session_factory, buyback_id: str, changes: dict) -> dict | None:
     """Staff correct a purchase. One read from the chain keeps its amounts
-    and its transaction (the chain said them); only its USD value and note
-    change."""
+    and its transaction (the chain said them): its USD value, its note and
+    the contract it was made from can change. For alpha transferred in,
+    from the chain or not, staff can give the purchase behind it."""
     with session_scope(session_factory) as session:
         row = session.get(TreasuryBuybackORM, buyback_id)
         if row is None:
             return None
-        allowed = (("usd", "note") if row.source == "chain"
-                   else ("bought_on", "tao", "alpha", "usd", "tx_hash", "note", "kind", "origin"))
+        allowed = (("usd", "note", "contract_id") if row.source == "chain"
+                   else ("bought_on", "tao", "alpha", "usd", "tx_hash", "note", "kind", "origin", "contract_id"))
+        kind = changes.get("kind", row.kind) if row.source != "chain" else row.kind
+        if kind == "transferred":
+            allowed += ("purchased_on", "cost_tao", "purchase_tx")
         for key in changes or {}:
             if key not in allowed:
                 raise TreasuryError(f"{key} can't be changed here; choose from {list(allowed)}")
+        if "cost_tao" in changes and "usd" not in changes:
+            # The cost and its worth go together: a buyback counts for the
+            # dollars of the TAO it shows.
+            raise TreasuryError("give usd with cost_tao: what that TAO was worth on the day it was bought")
         if "bought_on" in changes:
             row.bought_on = _day(changes["bought_on"], "bought_on")
         if "tao" in changes:
@@ -264,8 +336,20 @@ def update(session_factory, buyback_id: str, changes: dict) -> dict | None:
             row.kind = changes["kind"]
         if "origin" in changes:
             row.origin = _origin(changes["origin"])
+        if "contract_id" in changes:
+            row.contract_id = _contract(session, changes["contract_id"])
+        if "purchased_on" in changes:
+            row.purchased_on = None if changes["purchased_on"] in (None, "") else _day(changes["purchased_on"],
+                                                                                       "purchased_on")
+        if "cost_tao" in changes:
+            row.cost_tao_rao = (None if changes["cost_tao"] in (None, "")
+                                else _rao(changes["cost_tao"], "cost_tao", required=True))
+        if "purchase_tx" in changes:
+            row.purchase_tx = _purchase_tx(changes["purchase_tx"])
         if row.kind != "transferred":
-            row.origin = None
+            row.origin = row.purchased_on = row.cost_tao_rao = row.purchase_tx = None
+        if row.purchased_on is not None and row.purchased_on > row.bought_on:
+            raise TreasuryError("purchased_on can't be after the day the alpha came to the wallet")
         session.flush()
         return _out(row)
 
@@ -284,20 +368,33 @@ def delete(session_factory, buyback_id: str) -> bool:
 
 
 def purchases(session_factory, *, netuid: int, wallet: str | None, since: date | None = None) -> list[dict]:
-    """The treasury wallet's purchases, newest first. Rows of another wallet
-    (one staff replaced) are left out: the page only shows what can be
-    checked against the wallet it names."""
+    """The treasury wallet's buybacks, newest first, each on the day it was
+    made and for what it cost. Rows of another wallet (one staff replaced)
+    are left out: the page only shows what can be checked against the
+    wallet it names."""
     if not wallet:
         return []
     with session_scope(session_factory) as session:
-        query = select(TreasuryBuybackORM).where(TreasuryBuybackORM.netuid == netuid,
-                                                 TreasuryBuybackORM.wallet == wallet)
-        if since is not None:
-            query = query.where(TreasuryBuybackORM.bought_on >= since)
-        rows = session.scalars(query.order_by(
-            TreasuryBuybackORM.bought_on.desc(), TreasuryBuybackORM.block_number.desc().nulls_last(),
-            TreasuryBuybackORM.created_at.desc())).all()
-        return [{**_out(r), "usd_cents": r.usd_cents, "tao_rao": r.tao_rao, "alpha_rao": r.alpha_rao} for r in rows]
+        rows = session.scalars(select(TreasuryBuybackORM).where(
+            TreasuryBuybackORM.netuid == netuid, TreasuryBuybackORM.wallet == wallet)).all()
+        rows = [r for r in rows if since is None or _day_of(r) >= since]
+        rows.sort(key=lambda r: (_day_of(r), r.block_number or 0, r.created_at), reverse=True)
+        return [{**_out(r), "usd_cents": r.usd_cents, "tao_rao": _cost_rao(r), "alpha_rao": r.alpha_rao} for r in rows]
+
+
+def bought_by_contract(session, *, netuid: int, wallet: str | None, since: date | None = None) -> dict[str, int]:
+    """Cents of treasury buyback made from each contract (staff say which),
+    counted as the buybacks themselves are: this wallet's, on our subnet,
+    each on the day it was bought and from `since` on."""
+    out: dict[str, int] = {}
+    if not wallet:
+        return out
+    for row in session.scalars(select(TreasuryBuybackORM).where(
+            TreasuryBuybackORM.contract_id.is_not(None), TreasuryBuybackORM.netuid == netuid,
+            TreasuryBuybackORM.wallet == wallet)).all():
+        if since is None or _day_of(row) >= since:
+            out[row.contract_id] = out.get(row.contract_id, 0) + int(row.usd_cents or 0)
+    return out
 
 
 def totals(rows: list[dict]) -> dict:
@@ -309,4 +406,78 @@ def totals(rows: list[dict]) -> dict:
         "unvalued": sum(1 for r in rows if r["usd_cents"] is None),
         "tao": _amount(sum(r["tao_rao"] for r in rows)),
         "alpha": _amount(sum(r["alpha_rao"] for r in rows)),
+    }
+
+
+# --- what the wallet holds now ------------------------------------------------------
+
+HOLDINGS_KEY = "treasury:holdings"
+# Read again once what is kept is this old.
+HOLDINGS_MAX_AGE_SECONDS = 600
+
+
+def save_holdings(session_factory, *, wallet: str, netuid: int, alpha_rao: int, tao_rao: int,
+                  alpha_in_tao: float | None, tao_usd: float | None, block: int | None,
+                  now: datetime | None = None) -> dict:
+    """Keep what the watcher read: the wallet's alpha on our subnet (across
+    the hotkeys it is staked to), its free TAO, and the two prices of that
+    moment, so the page can say what they are worth."""
+    now = now or datetime.now(UTC)
+    data = {"wallet": wallet, "netuid": int(netuid), "alpha_rao": int(alpha_rao), "tao_rao": int(tao_rao),
+            "alpha_in_tao": alpha_in_tao, "tao_usd": tao_usd, "block": block, "read_at": now.isoformat(timespec="seconds")}
+    with session_scope(session_factory) as session:
+        row = session.get(KeyValueStateORM, HOLDINGS_KEY) or KeyValueStateORM(key=HOLDINGS_KEY)
+        row.value = json.dumps(data)
+        row.updated_at = now
+        session.add(row)
+    return data
+
+
+def _stored_holdings(session_factory) -> dict | None:
+    with session_scope(session_factory) as session:
+        row = session.get(KeyValueStateORM, HOLDINGS_KEY)
+        if row is None or not row.value:
+            return None
+        try:
+            data = json.loads(row.value)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+
+def holdings_due(session_factory, wallet: str | None, *, now: datetime | None = None) -> bool:
+    """Whether the watcher should read the wallet's holdings again."""
+    if not wallet:
+        return False
+    data = _stored_holdings(session_factory)
+    if not data or data.get("wallet") != wallet:
+        return True
+    try:
+        age = ((now or datetime.now(UTC)) - datetime.fromisoformat(data["read_at"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return True
+    return age >= HOLDINGS_MAX_AGE_SECONDS
+
+
+def holdings(session_factory, *, wallet: str | None, netuid: int) -> dict | None:
+    """What the treasury wallet holds now, written out: its alpha on our
+    subnet, its TAO, and what they are worth at the prices read with them.
+    None until the watcher has read it for this wallet."""
+    data = _stored_holdings(session_factory)
+    if not wallet or not data or data.get("wallet") != wallet or data.get("netuid") != netuid:
+        return None
+    alpha_rao, tao_rao = int(data.get("alpha_rao") or 0), int(data.get("tao_rao") or 0)
+    ratio, tao_usd = data.get("alpha_in_tao"), data.get("tao_usd")
+    alpha_tao_rao = round(alpha_rao * ratio) if ratio else None
+    usd_cents = None
+    if tao_usd and alpha_tao_rao is not None:
+        usd_cents = round((alpha_tao_rao + tao_rao) / RAO * tao_usd * 100)
+    return {
+        "alpha": _amount(alpha_rao),
+        # The alpha's worth in TAO at the pool's price, and the wallet's own TAO.
+        "alpha_in_tao": _amount(alpha_tao_rao) if alpha_tao_rao is not None else None,
+        "tao": _amount(tao_rao),
+        "usd": None if usd_cents is None else f"{usd_cents / 100:.2f}",
+        "as_of": data.get("read_at"),
+        "block": data.get("block"),
     }
