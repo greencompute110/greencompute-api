@@ -1701,6 +1701,25 @@ def test_every_crypto_payment_counts_once_and_none_counts_for_nothing(env):
     assert crypto() == {"tao": "269.00", "usdc": "175.00", "usdt": "300.00"}
 
 
+def test_the_gamma_figure_counts_gamma_up_to_now_on_the_public_page_too(env):
+    """Public revenue stops at the last completed week; gamma is burned on
+    chain as it is spent, so the gamma figure (and the buyback it is part
+    of) counts it up to now, as the treasury's buybacks are."""
+    report.update_settings(env.sf, {"since": "", "published": True, "revenue_published": True})
+    # NOW is in a week in progress: one gamma payment in a completed week, one this week.
+    monday = NOW - timedelta(days=NOW.weekday())
+    ledger(env, "g-old", 500, ref="gamma:110:1:a", when=monday - timedelta(days=3))
+    ledger(env, "g-new", 22, ref="gamma:110:2:b", when=monday + timedelta(hours=1))
+    ledger(env, "card", 1_000, ref="stripe:cs_1", when=monday - timedelta(days=3))
+    public, staff = report.build(env.sf, now=NOW), report.build(env.sf, admin=True, now=NOW)
+    # Revenue: through last week only. Gamma and the buyback: all of it.
+    assert (public["revenue"]["total_usd"], staff["revenue"]["total_usd"]) == ("15.00", "15.22")
+    assert (public["buybacks"]["gamma_usd"], public["buybacks"]["buyback_usd"]) == ("5.22", "5.22")
+    assert (staff["buybacks"]["gamma_usd"], staff["buybacks"]["buyback_usd"]) == ("5.22", "5.22")
+    # What is due is still worked out within the revenue counted.
+    assert public["buybacks"]["paid_in_gamma_usd"] == "5.00"
+
+
 def test_all_time_lists_every_period_so_the_rows_add_up(env):
     """By week, the page lists half a year when it counts from a day; as
     totals of all time it lists every week, so the rows add up."""
@@ -1894,6 +1913,8 @@ def test_the_treasury_wallets_holdings_are_shown_beside_the_buybacks(env, monkey
     # 13,500 alpha x 0.023 = 310.5 TAO; with the 8.79 TAO, 319.29 TAO at $200.
     assert (held["alpha"], held["alpha_in_tao"], held["tao"], held["usd"], held["block"]) == (
         "13,500", "310.5", "8.79", "63858.00", 9_635_800)
+    # The alpha alone: 310.5 TAO at $200.
+    assert held["alpha_usd"] == "62100.00"
     # The buyback is still what it cost: 40 TAO at $300.
     assert report.build(env.sf, now=NOW)["buybacks"]["treasury_buyback_usd"] == "12000.00"
     # Fresh, so not read again; a failing read is swallowed; with no price there is no worth.

@@ -1266,6 +1266,10 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
 
     total = sum(headline(d) for d in all_days)
     already = gamma_covered(gamma_by_user, until)
+    # Gamma is burned on chain as it is spent, for anyone to see: the gamma
+    # figure of the buyback counts all of it, up to now, also on the public
+    # report, whose revenue stops earlier.
+    gamma_to_now = already if until is None else gamma_covered(paid_in(session_factory, since, None, excluded)[1], None)
     due_days = [d for d in all_days if d < current]
     due = sum(headline(d) for d in due_days)
     if until is not None and stop <= current:
@@ -1328,6 +1332,7 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
         "contracts_usd": _usd(by_method["contract"]),
         "by_currency": [{"currency": c, "label": label, "usd": _usd(by_currency[c])} for c, label in CURRENCIES],
         "bought_back_by_customers_cents": min(already, max(0, total)),
+        "gamma_to_now_cents": max(gamma_to_now, min(already, max(0, total))),
         "due_cents": due,
         "due_by_customers_cents": min(already_due, max(0, due)),
         "next_due_day": _period_next(current, period).isoformat(),
@@ -1398,7 +1403,10 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
     treasury_cents = bought_totals["cents"]
 
     by_customers = revenue["bought_back_by_customers_cents"]
-    gamma_cents = by_customers + owner_gamma_cents
+    # The gamma figure: all gamma up to now (it is on chain the moment it is
+    # spent), like the treasury's buybacks. What is due is worked out from
+    # `by_customers`, the gamma within the revenue counted.
+    gamma_cents = revenue.get("gamma_to_now_cents", by_customers) + owner_gamma_cents
     # What we have bought back ourselves, against what is ours to buy back.
     ours = treasury_cents + owner_gamma_cents
     owed = max(0, revenue["total_cents"] - by_customers)

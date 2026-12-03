@@ -469,14 +469,18 @@ def holdings(session_factory, *, wallet: str | None, netuid: int) -> dict | None
     alpha_rao, tao_rao = int(data.get("alpha_rao") or 0), int(data.get("tao_rao") or 0)
     ratio, tao_usd = data.get("alpha_in_tao"), data.get("tao_usd")
     alpha_tao_rao = round(alpha_rao * ratio) if ratio else None
-    usd_cents = None
+    usd_cents = alpha_usd_cents = None
     if tao_usd and alpha_tao_rao is not None:
         usd_cents = round((alpha_tao_rao + tao_rao) / RAO * tao_usd * 100)
+        alpha_usd_cents = round(alpha_tao_rao / RAO * tao_usd * 100)
     return {
         "alpha": _amount(alpha_rao),
         # The alpha's worth in TAO at the pool's price, and the wallet's own TAO.
         "alpha_in_tao": _amount(alpha_tao_rao) if alpha_tao_rao is not None else None,
         "tao": _amount(tao_rao),
+        # The alpha alone in US dollars (what the page shows beside its
+        # worth in TAO), and the alpha with the wallet's own TAO.
+        "alpha_usd": None if alpha_usd_cents is None else f"{alpha_usd_cents / 100:.2f}",
         "usd": None if usd_cents is None else f"{usd_cents / 100:.2f}",
         "as_of": data.get("read_at"),
         "block": data.get("block"),
