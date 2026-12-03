@@ -232,7 +232,10 @@ def admin_create_contract(
 ) -> dict:
     """{"name", "starts_on", "farmer_id"?, "gpu_model"?, "gpu_count"?,
     "monthly_usd"?, "term_months"? or "ends_on"?, "notes"?}: a contract the
-    sales team made directly, e.g. for one month, two months or a quarter."""
+    sales team made directly, e.g. for one month, two months or a quarter.
+    Or a budget contract, {"budget_usd", "used_usd"?} in place of
+    "monthly_usd" and "term_months": worth that sum in all, used up in
+    GPU-hours, with no months."""
     _admin(authorization, x_api_key)
     return _call(report.create_contract, _sf(), payload)
 

@@ -726,8 +726,20 @@ def _term_months(start: date, end: date | None) -> int | None:
 
 
 def _contract_active(row: ContractORM, today: date) -> bool:
-    return (row.archived_at is None and row.starts_on <= today
-            and (row.ends_on is None or row.ends_on >= today))
+    return row.running_on(today)
+
+
+def _contract_value(row: ContractORM, today: date) -> int | None:
+    """What a contract is worth in all, in cents. A budget contract: its
+    budget, or, once staff closed it with budget left over, what was used
+    of it (the rest will never be used or owed). A contract by term: its
+    monthly value times its months, when both the monthly value and a term
+    of whole months are known."""
+    if row.budget_cents is not None:
+        closed_early = row.ends_on is not None and row.ends_on <= today and not row.used_up
+        return int(row.used_cents or 0) if closed_early else int(row.budget_cents)
+    months = _term_months(row.starts_on, row.ends_on)
+    return row.monthly_cents * months if row.monthly_cents is not None and months else None
 
 
 def _contract_payment_out(row: ContractPaymentORM) -> dict:
@@ -738,12 +750,19 @@ def _contract_payment_out(row: ContractPaymentORM) -> dict:
 
 def _contract_out(row: ContractORM, payments: list[ContractPaymentORM], today: date, bought: int = 0) -> dict:
     received = sum(p.amount_cents for p in payments)
-    months = _term_months(row.starts_on, row.ends_on)
-    # What the whole term is worth, when both the monthly value and a term
-    # of whole months are known.
-    value = row.monthly_cents * months if row.monthly_cents is not None and months else None
+    budget = row.budget_cents is not None
+    # A budget contract has no term in months, whatever its dates.
+    months = None if budget else _term_months(row.starts_on, row.ends_on)
+    value = _contract_value(row, today)
+    used = int(row.used_cents or 0)
     return {
         "contract_id": row.contract_id, "name": row.name, "farmer_id": row.farmer_id,
+        # "term": worth a monthly value over its months. "budget": worth a
+        # sum in all, used up in GPU-hours, with no months.
+        "kind": "budget" if budget else "term",
+        "budget_usd": _usd(row.budget_cents) if budget else None,
+        "used_usd": _usd(used) if budget else None,
+        "budget_left_usd": _usd(max(0, int(row.budget_cents) - used)) if budget else None,
         "gpu_model": row.gpu_model or "", "gpu_label": _gpu(row.gpu_model)[1] if row.gpu_model else "",
         "gpu_count": int(row.gpu_count or 0),
         "monthly_usd": _usd(row.monthly_cents) if row.monthly_cents is not None else None,
@@ -819,6 +838,25 @@ def _contract_fields(session, values: dict, *, current: ContractORM | None = Non
                 raise ReportError("monthly_usd must be a number, 0 or more, or null")
             else:
                 out["monthly_cents"] = round(float(value) * 100)
+        elif key == "budget_usd":
+            # A budget contract: worth this sum in all, with no months. Null
+            # makes it a contract by term again (and forgets what was used).
+            if value is None:
+                out["budget_cents"] = None
+                out.setdefault("used_cents", None)
+            elif isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < float(value) <= 1e9:
+                raise ReportError("budget_usd must be a number above 0, or null")
+            else:
+                out["budget_cents"] = round(float(value) * 100)
+                if out["budget_cents"] < 1:
+                    raise ReportError("budget_usd must be at least 0.01")
+        elif key == "used_usd":
+            if value is None:
+                out["used_cents"] = None
+            elif isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= float(value) <= 1e9:
+                raise ReportError("used_usd must be a number, 0 or more, or null")
+            else:
+                out["used_cents"] = round(float(value) * 100)
         elif key == "starts_on":
             out["starts_on"] = _as_date(value, "starts_on")
         elif key == "ends_on":
@@ -849,6 +887,8 @@ def _apply_term(row: ContractORM, fields: dict) -> None:
     for key, value in fields.items():
         setattr(row, key, value)
     if months is not None:
+        if row.budget_cents is not None:
+            raise ReportError("a budget contract has no term in months: send ends_on to close it, or budget_usd null")
         row.ends_on = _term_end(row.starts_on, months)
 
 
@@ -857,6 +897,13 @@ def _check_contract(row: ContractORM) -> None:
         raise ReportError("ends_on can't be before starts_on")
     if row.gpu_count and not row.gpu_model:
         raise ReportError("say which GPU the contract is for (gpu_model), or set gpu_count to 0")
+    if row.budget_cents is not None:
+        if row.monthly_cents is not None:
+            raise ReportError("a budget contract has no monthly value: send monthly_usd null, or budget_usd null")
+        if row.used_cents is not None and row.used_cents > row.budget_cents:
+            raise ReportError("used_usd can't be more than the budget: raise budget_usd first")
+    elif row.used_cents is not None:
+        raise ReportError("used_usd is for a budget contract: send budget_usd too")
 
 
 def create_contract(session_factory, values: dict) -> dict:
@@ -885,7 +932,14 @@ def update_contract(session_factory, contract_id: str, changes: dict) -> dict | 
         row = session.get(ContractORM, contract_id)
         if row is None:
             return None
-        _apply_term(row, _contract_fields(session, dict(changes or {}), current=row))
+        changes = dict(changes or {})
+        was_budget = row.budget_cents is not None
+        _apply_term(row, _contract_fields(session, changes, current=row))
+        # A term's last day and the day a budget contract was closed are not
+        # the same thing: when a contract changes kind and the request says
+        # nothing of its end, it has none.
+        if (row.budget_cents is not None) != was_budget and not {"ends_on", "term_months"} & set(changes):
+            row.ends_on = None
         _check_contract(row)
         if session.scalar(select(ContractORM.contract_id).where(
                 ContractORM.contract_id != contract_id, ContractORM.name == row.name)):
@@ -983,8 +1037,10 @@ def contract_capacity(session_factory, today: date) -> list[dict]:
 def public_contracts(session_factory, settings: dict, *, through: date | None, today: date) -> list[dict]:
     """The contracts as anyone may see them: a label ("Contract A", by the
     order they were entered, so it never changes), the title staff gave it
-    (`name`, only while settings.show_contract_names is on), the term,
-    whether it is ongoing ("active") or closed ("ended"), the GPU type, what
+    (`name`, only while settings.show_contract_names is on), its kind
+    ("term", by the month, or "budget", a sum in all with no months), the
+    term, whether it is ongoing ("active") or closed ("ended": past its end
+    date or, for a budget contract, used up), the GPU type, what
     was received from the report's start through `through`, what was bought
     back from it and, while it is ongoing, what is still to be bought back
     for it (an estimate: its value over the term, less what was bought
@@ -1010,13 +1066,16 @@ def public_contracts(session_factory, settings: dict, *, through: date | None, t
             running = _contract_active(row, today)
             if row.starts_on > through or not (running or got):
                 continue
-            months = _term_months(row.starts_on, row.ends_on)
-            value = row.monthly_cents * months if row.monthly_cents is not None and months else None
+            budget = row.budget_cents is not None
+            months = None if budget else _term_months(row.starts_on, row.ends_on)
+            value = _contract_value(row, today)
             back = bought.get(row.contract_id, 0)
             out.append({
                 "label": f"Contract {_letters(index)}",
                 # Its title, while titles are public.
                 **({"name": row.name} if named else {}),
+                # "term" (by the month) or "budget" (a sum in all, no months).
+                "kind": "budget" if budget else "term",
                 "term_months": months,
                 "starts_on": row.starts_on.isoformat(),
                 "ends_on": row.ends_on.isoformat() if row.ends_on else None,

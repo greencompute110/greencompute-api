@@ -122,9 +122,7 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
         monthly: dict[str, list[int]] = {}  # model -> [cents a month, GPUs] of contracts that say their value
         for row in session.scalars(select(ContractORM).where(ContractORM.gpu_count > 0)).all():
             owner = hotkey_of.get(row.farmer_id)
-            active = (row.archived_at is None and row.starts_on <= today
-                      and (row.ends_on is None or row.ends_on >= today))
-            if owner is None or not row.gpu_model or not active:
+            if owner is None or not row.gpu_model or not row.running_on(today):
                 continue
             model = gpu_key(row.gpu_model)
             _add(ct, owner, model, int(row.gpu_count))

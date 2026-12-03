@@ -1171,11 +1171,16 @@ class NodeFarmerORM(Base):
 
 
 class ContractORM(Base):
-    """A contract for machines rented outside the on-demand marketplace
-    (bare metal, by the month), entered by staff: who it is with, whose
-    machines they are, how many GPUs of what type it covers and what it is
-    worth a month. Its GPUs count as capacity under contract while it is
-    active; its revenue is the payments recorded against it."""
+    """A contract for machines rented outside the on-demand marketplace,
+    entered by staff: who it is with, whose machines they are, how many
+    GPUs of what type it covers and what it is worth. It is one of two
+    kinds. By term (bare metal, by the month): worth `monthly_cents` a
+    month from `starts_on` to `ends_on`. By budget (`budget_cents` set):
+    worth that sum in all, with no months; the customer uses GPU-hours up
+    to it, `used_cents` says how much is used so far, and it is over once
+    the budget is used up or staff give it an end date. Its GPUs count as
+    capacity under contract while it is active; its revenue is the
+    payments recorded against it."""
 
     __tablename__ = "contracts"
 
@@ -1186,11 +1191,33 @@ class ContractORM(Base):
     gpu_model: Mapped[str] = mapped_column(String(64), default="")
     gpu_count: Mapped[int] = mapped_column(Integer, default=0)
     monthly_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # A budget contract: what it is worth in all, and how much of that the
+    # customer has used so far (staff keep it up to date). Both null on a
+    # contract by term.
+    budget_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    used_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def used_up(self) -> bool:
+        """A budget contract whose whole budget is used: it is over, whatever its dates."""
+        return (self.budget_cents is not None and self.used_cents is not None
+                and self.used_cents >= self.budget_cents)
+
+    def running_on(self, today: date) -> bool:
+        """Whether the contract is running on `today`: not archived, started
+        and not over. A contract by term runs through its end date, its
+        last day. A budget contract is over from the day staff closed it
+        (its end date), or once its budget is used up."""
+        if self.archived_at is not None or self.starts_on > today or self.used_up:
+            return False
+        if self.ends_on is None:
+            return True
+        return self.ends_on > today if self.budget_cents is not None else self.ends_on >= today
 
 
 class ContractPaymentORM(Base):

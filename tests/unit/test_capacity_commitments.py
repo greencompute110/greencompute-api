@@ -599,6 +599,9 @@ def seed(session_factory) -> None:
                           starts_on=date(2026, 11, 1), created_at=NOW, archived_at=NOW))
         s.add(ContractORM(contract_id="k7", name="No GPUs", farmer_id="fa", gpu_model="", gpu_count=0,
                           starts_on=date(2026, 11, 1), created_at=NOW))
+        # A budget contract whose budget is used up is over, with no end date.
+        s.add(ContractORM(contract_id="k8", name="Used up", farmer_id="fa", gpu_model="h100", gpu_count=9,
+                          budget_cents=1_000_000, used_cents=1_000_000, starts_on=date(2026, 11, 1), created_at=NOW))
 
 
 @pytest.fixture
@@ -623,6 +626,10 @@ def test_the_evidence_is_the_listed_machines_and_the_active_contracts(repo):
     # A contract counts from its first day to its last.
     later = capacity_evidence.load_evidence(repo.session_factory, now=datetime(2027, 1, 2, tzinfo=UTC))
     assert later["ct"][FARM_A] == {"h100": 25}
+    # A budget contract counts while some of its budget is left.
+    with session_scope(repo.session_factory) as s:
+        s.get(ContractORM, "k8").used_cents = 999_999
+    assert capacity_evidence.load_evidence(repo.session_factory, now=NOW)["ct"][FARM_A] == {"h100": 29}
 
 
 def test_listed_means_what_the_network_report_means(repo):

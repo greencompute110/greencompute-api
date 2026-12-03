@@ -1215,11 +1215,12 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     names = [c.pop("name") for c in public["contracts"]]
     assert names[0] == "Lab One" and len(set(names)) == 2
     assert public["contracts"] == [
-        {"label": "Contract A", "term_months": None, "starts_on": "2026-11-01", "ends_on": None, "status": "active",
-         "gpu_label": "RTX 5090", "received_usd": "14600.00", "bought_back_usd": "0.00",
+        {"label": "Contract A", "kind": "term", "term_months": None, "starts_on": "2026-11-01", "ends_on": None,
+         "status": "active", "gpu_label": "RTX 5090", "received_usd": "14600.00", "bought_back_usd": "0.00",
          "remaining_buyback_usd": "14600.00"},
-        {"label": "Contract B", "term_months": None, "starts_on": "2026-11-10", "ends_on": None, "status": "active",
-         "gpu_label": "H100", "received_usd": "0.00", "bought_back_usd": "0.00", "remaining_buyback_usd": "0.00"},
+        {"label": "Contract B", "kind": "term", "term_months": None, "starts_on": "2026-11-10", "ends_on": None,
+         "status": "active", "gpu_label": "H100", "received_usd": "0.00", "bought_back_usd": "0.00",
+         "remaining_buyback_usd": "0.00"},
     ]
     # With titles switched off a contract goes by its label alone: no title anywhere in the public report.
     with pytest.raises(report.ReportError):
@@ -1258,6 +1259,98 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     assert call("DELETE", f"/platform/admin/contract-payments/{payment['payment_id']}", key="gk_admin")[0] == 200
     assert call("DELETE", f"/platform/admin/contract-payments/{payment['payment_id']}", key="gk_admin")[0] == 404
     assert report.build(env.sf, admin=True, now=NOW)["revenue"]["total_usd"] == "27.00"
+
+
+def test_a_budget_contract_is_worth_its_budget_and_is_over_once_it_is_used_up(env):
+    farmer = report.create_farmer(env.sf, name="Acme")
+    status, made = call("POST", "/platform/admin/contracts", {
+        "name": "Prepaid GPU-hours", "farmer_id": farmer["farmer_id"], "gpu_model": "RTX 5090", "gpu_count": 8,
+        "budget_usd": 10000, "used_usd": 2500, "starts_on": "2026-11-01"}, key="gk_admin")
+    assert status == 200
+    cid = made["contract_id"]
+    # Worth its budget in all: no months, no monthly value.
+    assert (made["kind"], made["budget_usd"], made["used_usd"], made["budget_left_usd"]) == (
+        "budget", "10000.00", "2500.00", "7500.00")
+    assert (made["value_usd"], made["term_months"], made["monthly_usd"], made["outstanding_usd"]) == (
+        "10000.00", None, None, "10000.00")
+    # A contract by term says so, and has no budget.
+    term = report.create_contract(env.sf, {"name": "Monthly", "monthly_usd": 1000, "starts_on": "2026-11-01",
+                                           "term_months": 2})
+    assert (term["kind"], term["budget_usd"], term["used_usd"], term["budget_left_usd"], term["value_usd"]) == (
+        "term", None, None, None, "2000.00")
+
+    def staff():
+        return {c["name"]: c for c in report.list_contracts(env.sf, today=NOW.date())}["Prepaid GPU-hours"]
+
+    def public():
+        return {c["name"]: c for c in report.build(env.sf, now=NOW)["contracts"]}
+
+    # Its payments are revenue like any contract's; what is still to be bought back is its budget.
+    report.record_contract_payment(env.sf, cid, received_on="2026-11-05", amount_usd=4000)
+    row = staff()
+    assert (row["received_usd"], row["outstanding_usd"], row["remaining_buyback_usd"], row["active"]) == (
+        "4000.00", "6000.00", "10000.00", True)
+    assert report.build(env.sf, admin=True, now=NOW)["gpus"]["contract_gpus"] == 8
+    listed = public()
+    assert (listed["Prepaid GPU-hours"]["kind"], listed["Prepaid GPU-hours"]["term_months"],
+            listed["Prepaid GPU-hours"]["status"], listed["Prepaid GPU-hours"]["received_usd"],
+            listed["Prepaid GPU-hours"]["remaining_buyback_usd"]) == ("budget", None, "active", "4000.00", "10000.00")
+    assert listed["Monthly"]["kind"] == "term"
+    # The public gets the kind, never the budget or what was used.
+    assert not [k for k in listed["Prepaid GPU-hours"] if k in ("budget_usd", "used_usd", "budget_left_usd", "value_usd")]
+
+    # What a budget contract can't have: more used than its budget, a monthly value, a term in months.
+    for bad in ({"used_usd": 10000.01}, {"monthly_usd": 500}, {"term_months": 3}, {"budget_usd": 0},
+                {"budget_usd": "10k"}, {"used_usd": -1}, {"used_usd": True}):
+        assert call("PATCH", f"/platform/admin/contracts/{cid}", bad, key="gk_admin")[0] == 400, bad
+    # And a contract by term has nothing "used".
+    assert call("PATCH", f"/platform/admin/contracts/{term['contract_id']}", {"used_usd": 5}, key="gk_admin")[0] == 400
+    assert call("POST", "/platform/admin/contracts", {"name": "Both", "starts_on": "2026-11-01", "budget_usd": 100,
+                                                      "monthly_usd": 10}, key="gk_admin")[0] == 400
+    assert staff()["used_usd"] == "2500.00"  # nothing above was kept
+
+    # Used up: it is over, with no end date; its GPUs are no longer capacity; nothing more to buy back.
+    report.update_contract(env.sf, cid, {"used_usd": 10000})
+    row = staff()
+    assert (row["active"], row["budget_left_usd"], row["ends_on"]) == (False, "0.00", None)
+    assert report.build(env.sf, admin=True, now=NOW)["gpus"]["contract_gpus"] == 0
+    closed = public()["Prepaid GPU-hours"]
+    assert (closed["status"], closed["received_usd"], closed["remaining_buyback_usd"]) == ("ended", "4000.00", None)
+    # A bigger budget opens it again.
+    report.update_contract(env.sf, cid, {"budget_usd": 15000})
+    row = staff()
+    assert (row["active"], row["value_usd"], row["budget_left_usd"]) == (True, "15000.00", "5000.00")
+    # Staff close it with a date: it is over from that very day (a term runs through its last day),
+    # and once closed with budget left over it is worth what was used: the rest is never owed.
+    report.update_contract(env.sf, cid, {"ends_on": "2026-11-25"})
+    assert (staff()["active"], staff()["value_usd"], staff()["outstanding_usd"]) == (True, "15000.00", "11000.00")
+    report.update_contract(env.sf, cid, {"ends_on": NOW.date().isoformat()})
+    row = staff()
+    assert (row["active"], row["term_months"], row["value_usd"], row["outstanding_usd"]) == (
+        False, None, "10000.00", "6000.00")
+    assert public()["Prepaid GPU-hours"]["status"] == "ended"
+    assert report.build(env.sf, admin=True, now=NOW)["gpus"]["contract_gpus"] == 0
+    # A budget of less than a cent is no budget.
+    assert call("PATCH", f"/platform/admin/contracts/{cid}", {"budget_usd": 0.004}, key="gk_admin")[0] == 400
+
+    # Made a contract by term: the budget, and what was used of it, are forgotten.
+    back = report.update_contract(env.sf, cid, {"budget_usd": None, "monthly_usd": 2000, "term_months": 1})
+    assert (back["kind"], back["budget_usd"], back["used_usd"], back["value_usd"], back["term_months"]) == (
+        "term", None, None, "2000.00", 1)
+    assert back["ends_on"] == "2026-11-30"  # its term, from its start
+    # And a contract by term made a budget one: its term's last day is not kept as the day it was closed.
+    assert term["ends_on"] == "2026-12-31"
+    switched = report.update_contract(env.sf, term["contract_id"], {"monthly_usd": None, "budget_usd": 500})
+    assert (switched["kind"], switched["value_usd"], switched["term_months"], switched["used_usd"],
+            switched["ends_on"]) == ("budget", "500.00", None, "0.00", None)
+    # Unless the same request gives the day it was closed.
+    report.update_contract(env.sf, term["contract_id"], {"budget_usd": None, "monthly_usd": 1000, "term_months": 2})
+    closed = report.update_contract(env.sf, term["contract_id"], {"monthly_usd": None, "budget_usd": 500,
+                                                                  "ends_on": "2026-12-31"})
+    assert (closed["kind"], closed["ends_on"]) == ("budget", "2026-12-31")
+    # Back to a contract by term with no end said: open-ended, not ending on the day it was closed.
+    reopened = report.update_contract(env.sf, term["contract_id"], {"budget_usd": None, "monthly_usd": 1000})
+    assert (reopened["kind"], reopened["ends_on"], reopened["used_usd"]) == ("term", None, None)
 
 
 def test_contracts_are_checked(env):
