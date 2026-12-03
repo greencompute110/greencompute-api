@@ -64,9 +64,10 @@ in the week it is credited.
 Anyone may see the revenue once the report is published, in US dollars:
 the total and its two flows (split by what it was paid in only when
 settings.show_currencies is on), and the contracts (settings.show_contracts)
-under labels ("Contract A") with their term, GPU type and what was
-received, never a customer's name, a GPU count or what the contract is
-worth.
+with their term, GPU type and what was received, never a GPU count or the
+notes. A contract goes by the title staff gave it (the owner asked for
+the real titles, 3 December 2026); with settings.show_contract_names off
+it goes by a label ("Contract A") and its title stays with staff.
 
 What the public report holds back, so that nobody polling it can read a
 payment the moment it lands or how many GPUs are rented right now:
@@ -153,12 +154,16 @@ DEFAULT_SETTINGS = {
     # "week" (default), through yesterday ("day"), or completed periods only
     # ("period"). Buybacks fall due per `period` whichever this is.
     "public_through": "week",
-    # Whether the public report lists the contracts (a label, the term, the
-    # GPU type, what was received, what was bought back from it and, while
-    # it runs, the estimate of what is still to be bought back): never a
-    # customer's name. The owner asked for the estimate (2 December 2026);
-    # with what was bought back it adds up to what the contract is worth.
+    # Whether the public report lists the contracts (the term, the GPU type,
+    # what was received, what was bought back from it and, while it runs,
+    # the estimate of what is still to be bought back). The owner asked for
+    # the estimate (2 December 2026); with what was bought back it adds up
+    # to what the contract is worth.
     "show_contracts": True,
+    # Whether a listed contract goes by the title staff gave it ("Multi GPU
+    # contract with ..."), as the owner asked (3 December 2026). Off: by a
+    # label ("Contract A") only, and the title stays with staff.
+    "show_contract_names": True,
     # Whether the public report splits revenue by what it was paid in (card,
     # USDC, USDT, TAO, alpha, gamma). Off: totals in US dollars only, as the
     # other subnets' buyback pages give them. Staff always see the split.
@@ -260,7 +265,7 @@ def update_settings(session_factory, changes: dict) -> dict:
         if key not in DEFAULT_SETTINGS:
             raise ReportError(f"unknown setting {key!r}; choose from {sorted(DEFAULT_SETTINGS)}")
         if key in ("published", "revenue_published", "show_farmer_payments", "show_providers", "show_gpu_hours",
-                   "show_contracts", "show_currencies"):
+                   "show_contracts", "show_contract_names", "show_currencies"):
             if not isinstance(value, bool):
                 raise ReportError(f"{key} must be true or false")
         elif key == "treasury_wallet":
@@ -977,18 +982,20 @@ def contract_capacity(session_factory, today: date) -> list[dict]:
 
 def public_contracts(session_factory, settings: dict, *, through: date | None, today: date) -> list[dict]:
     """The contracts as anyone may see them: a label ("Contract A", by the
-    order they were entered, so it never changes), the term, whether it is
-    ongoing ("active") or closed ("ended"), the GPU type, what was received
-    from the report's start through `through`, what was bought back from it
-    and, while it is ongoing, what is still to be bought back for it (an
-    estimate: its value over the term, less what was bought back). Never
-    the customer's name, the notes, or how many GPUs it has: the revenue
-    page gives no GPU count next to money, whatever settings.gpu_detail is.
+    order they were entered, so it never changes), the title staff gave it
+    (`name`, only while settings.show_contract_names is on), the term,
+    whether it is ongoing ("active") or closed ("ended"), the GPU type, what
+    was received from the report's start through `through`, what was bought
+    back from it and, while it is ongoing, what is still to be bought back
+    for it (an estimate: its value over the term, less what was bought
+    back). Never the notes, or how many GPUs it has: the revenue page gives
+    no GPU count next to money, whatever settings.gpu_detail is.
     A contract shows once it has started on or before `through`, and while
     it is running or has brought in money in that time."""
     if through is None:
         return []
     since = _since(settings).date()
+    named = bool(settings.get("show_contract_names", True))
     with session_scope(session_factory) as session:
         rows = session.scalars(select(ContractORM).order_by(ContractORM.created_at, ContractORM.contract_id)).all()
         received = {cid: int(cents or 0) for cid, cents in session.execute(
@@ -1008,6 +1015,8 @@ def public_contracts(session_factory, settings: dict, *, through: date | None, t
             back = bought.get(row.contract_id, 0)
             out.append({
                 "label": f"Contract {_letters(index)}",
+                # Its title, while titles are public.
+                **({"name": row.name} if named else {}),
                 "term_months": months,
                 "starts_on": row.starts_on.isoformat(),
                 "ends_on": row.ends_on.isoformat() if row.ends_on else None,
@@ -1388,7 +1397,7 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
     before = [r for r in everything if r["bought_on"] < since.date().isoformat()]
     before_totals = treasury.totals(before)
 
-    labels = _contract_labels(session_factory)
+    labels = _contract_labels(session_factory, names=bool(settings.get("show_contract_names", True)))
 
     def entry(r: dict) -> dict:
         return {"bought_on": r["bought_on"], "tao": r["tao"], "alpha": r["alpha"], "usd": r["usd"],
@@ -1398,7 +1407,7 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
                 # A transfer in whose purchase is known: the day it came to
                 # the wallet, and the purchase's transactions.
                 "received_on": r["received_on"], "purchase_tx": r["purchase_tx"],
-                # The contract it was made from, by its public label.
+                # The contract it was made from, as the public list names it.
                 "contract": labels.get(r["contract_id"])}
     treasury_cents = bought_totals["cents"]
 
@@ -1463,12 +1472,14 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
     }
 
 
-def _contract_labels(session_factory) -> dict[str, str]:
-    """contract_id -> its public label ("Contract A"), by the order the
+def _contract_labels(session_factory, *, names: bool) -> dict[str, str]:
+    """contract_id -> what the public list calls it: its title while titles
+    are public (`names`), else its label ("Contract A"), by the order the
     contracts were entered, as public_contracts gives them."""
     with session_scope(session_factory) as session:
-        ids = session.scalars(select(ContractORM.contract_id).order_by(ContractORM.created_at, ContractORM.contract_id)).all()
-    return {cid: f"Contract {_letters(i)}" for i, cid in enumerate(ids)}
+        rows = session.execute(select(ContractORM.contract_id, ContractORM.name).order_by(
+            ContractORM.created_at, ContractORM.contract_id)).all()
+    return {cid: (name if names else f"Contract {_letters(i)}") for i, (cid, name) in enumerate(rows)}
 
 
 def _remaining_buyback(value: int | None, received: int, bought: int) -> int:

@@ -1209,9 +1209,11 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     public = report.build(env.sf, now=NOW)
     assert (public["revenue"]["total_usd"], public["revenue"]["contracts_usd"], public["revenue"]["normal_usd"]) == (
         "14607.00", "14600.00", "7.00")
-    # The contracts are listed by label, with their term, GPU type (no count) and what was received: no name,
+    # The contracts are listed by their title, with their term, GPU type (no count) and what was received:
     # no notes, no reference, no value. The ended, not-yet-started and archived ones that brought in
     # nothing are left out or marked.
+    names = [c.pop("name") for c in public["contracts"]]
+    assert names[0] == "Lab One" and len(set(names)) == 2
     assert public["contracts"] == [
         {"label": "Contract A", "term_months": None, "starts_on": "2026-11-01", "ends_on": None, "status": "active",
          "gpu_label": "RTX 5090", "received_usd": "14600.00", "bought_back_usd": "0.00",
@@ -1219,6 +1221,14 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
         {"label": "Contract B", "term_months": None, "starts_on": "2026-11-10", "ends_on": None, "status": "active",
          "gpu_label": "H100", "received_usd": "0.00", "bought_back_usd": "0.00", "remaining_buyback_usd": "0.00"},
     ]
+    # With titles switched off a contract goes by its label alone: no title anywhere in the public report.
+    with pytest.raises(report.ReportError):
+        report.update_settings(env.sf, {"show_contract_names": "yes"})
+    report.update_settings(env.sf, {"show_contract_names": False})
+    unnamed = report.build(env.sf, now=NOW)
+    assert [c["label"] for c in unnamed["contracts"]] == ["Contract A", "Contract B"]
+    assert not [c for c in unnamed["contracts"] if "name" in c]
+    assert not [n for n in names if n in json.dumps(unnamed)]
     # Once it has ended, a contract that brought in money stays listed, as ended, under the same label.
     report.update_contract(env.sf, cid, {"ends_on": "2026-11-20"})
     listed = report.build(env.sf, now=NOW)["contracts"]
@@ -1830,10 +1840,19 @@ def test_contracts_are_ongoing_or_closed_with_what_was_bought_back_from_them(env
         # No end, so no value: what it has paid so far, none of it bought back yet.
         ("Contract C", "active", "2000.00", "0.00", "2000.00"),
     ]
-    assert not [c for c in public["contracts"] if "name" in c or "value_usd" in c or "gpu_count" in c]
-    # Each buyback says which contract it was made from, by the public label.
+    assert not [c for c in public["contracts"] if "value_usd" in c or "gpu_count" in c or "notes" in c]
+    # Each contract goes by its title, and each buyback says which contract it was made from by that title.
+    assert [c["name"] for c in public["contracts"]] == ["Subnet nine", "Lab", "Rolling"]
     assert [(r["bought_on"], r["contract"]) for r in public["buybacks"]["log"]] == [
+        ("2026-10-20", None), ("2026-09-25", "Subnet nine"), ("2026-06-08", "Subnet nine"), ("2026-05-20", "Lab")]
+    # With titles switched off: labels in the list and beside the buybacks, no title anywhere.
+    report.update_settings(env.sf, {"show_contract_names": False})
+    unnamed = report.build(env.sf, now=NOW)
+    assert not [c for c in unnamed["contracts"] if "name" in c]
+    assert [(r["bought_on"], r["contract"]) for r in unnamed["buybacks"]["log"]] == [
         ("2026-10-20", None), ("2026-09-25", "Contract A"), ("2026-06-08", "Contract A"), ("2026-05-20", "Contract B")]
+    assert "Subnet nine" not in json.dumps(unnamed) and "Rolling" not in json.dumps(unnamed)
+    report.update_settings(env.sf, {"show_contract_names": True})
     # Staff see the same on each contract.
     staff = {c["name"]: c for c in report.list_contracts(env.sf, today=NOW.date())}
     assert (staff["Subnet nine"]["bought_back_usd"], staff["Subnet nine"]["remaining_buyback_usd"]) == ("20000.00", "40000.00")
@@ -1850,7 +1869,7 @@ def test_contracts_are_ongoing_or_closed_with_what_was_bought_back_from_them(env
     hidden = report.build(env.sf, now=NOW)
     assert "contracts" not in hidden and {r["contract"] for r in hidden["buybacks"]["log"]} == {None}
     assert {r["contract"] for r in report.build(env.sf, admin=True, now=NOW)["buybacks"]["log"]} == {
-        None, "Contract A", "Contract B"}
+        None, "Subnet nine", "Lab"}
     report.update_settings(env.sf, {"show_contracts": True})
     # Taken off a contract again.
     status, row = call("PATCH", "/platform/admin/treasury-buybacks/chain:8363404:1", {"contract_id": None}, key="gk_admin")
