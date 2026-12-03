@@ -104,7 +104,7 @@ import time
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 
 from greencompute_persistence import session_scope
 from greencompute_persistence.orm import (
@@ -120,6 +120,7 @@ from greencompute_persistence.orm import (
     LedgerEntryORM,
     NodeFarmerORM,
     NodeInventoryORM,
+    TreasuryBuybackORM,
 )
 from greencompute_gateway.domain import gamma as g
 
@@ -950,6 +951,37 @@ def update_contract(session_factory, contract_id: str, changes: dict) -> dict | 
     return out
 
 
+def delete_contract(session_factory, contract_id: str) -> dict | None:
+    """Remove a contract for good: one entered by mistake or as a test.
+    The payments recorded on it go with it, and so does their revenue.
+    Treasury buybacks made from it are real purchases: they stay, with no
+    contract. To keep a contract's history and only put it away, archive
+    it."""
+    with session_scope(session_factory) as session:
+        # Locked, as it is while a payment is recorded on it: a payment
+        # can't arrive on a contract that is being removed and be left
+        # behind as revenue with no contract.
+        row = session.get(ContractORM, contract_id, with_for_update=True)
+        if row is None:
+            return None
+        name = row.name
+        gone = session.scalars(select(ContractPaymentORM).where(
+            ContractPaymentORM.contract_id == contract_id).order_by(ContractPaymentORM.received_on)).all()
+        # What goes, for the log: nothing else keeps it.
+        payments = [(p.received_on.isoformat(), _usd(p.amount_cents), p.reference or "") for p in gone]
+        cents = sum(p.amount_cents for p in gone)
+        session.execute(delete(ContractPaymentORM).where(ContractPaymentORM.contract_id == contract_id))
+        unlinked = session.execute(
+            update(TreasuryBuybackORM).where(TreasuryBuybackORM.contract_id == contract_id)
+            .values(contract_id=None)).rowcount
+        session.delete(row)
+    _forget_cache()
+    log.warning("contract deleted: %s %r, %d payment(s) worth %s USD removed %s, %d buyback(s) unlinked",
+                contract_id, name, len(payments), _usd(cents), payments, unlinked)
+    return {"deleted": True, "contract_id": contract_id, "name": name, "payments_deleted": len(payments),
+            "payments_usd": _usd(cents), "buybacks_unlinked": int(unlinked)}
+
+
 def _received_on(value) -> date:
     day = _as_date(value, "received_on")
     if day > _now().date() + timedelta(days=1):
@@ -993,7 +1025,8 @@ def record_contract_payment(session_factory, contract_id: str, *, received_on, a
     day = _received_on(received_on)
     cents = _payment_cents(amount_usd)
     with session_scope(session_factory) as session:
-        if session.get(ContractORM, contract_id) is None:
+        # Locked against the contract being deleted meanwhile (see delete_contract).
+        if session.get(ContractORM, contract_id, with_for_update=True) is None:
             return None
         row = ContractPaymentORM(
             payment_id=str(uuid4()), contract_id=contract_id, received_on=day,

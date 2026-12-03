@@ -10,7 +10,7 @@ Staff (admin key), kept out of the public spec:
   and the period in progress, a preview of what each public page gets,
   every machine, the farmers, the contracts, staff debits and the
   settings, published or not.
-- POST /platform/admin/contracts, PATCH /platform/admin/contracts/{id}
+- POST /platform/admin/contracts, PATCH and DELETE /platform/admin/contracts/{id}
 - POST /platform/admin/contracts/{id}/payments,
   PATCH and DELETE /platform/admin/contract-payments/{id}
 - PUT  /platform/admin/report/settings
@@ -249,6 +249,19 @@ def admin_update_contract(
 ) -> dict:
     _admin(authorization, x_api_key)
     return _found(_call(report.update_contract, _sf(), contract_id, payload), "contract")
+
+
+@router.delete("/platform/admin/contracts/{contract_id}", include_in_schema=False)
+def admin_delete_contract(
+    contract_id: str,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """Remove a contract for good, with the payments recorded on it. The
+    buybacks made from it stay, with no contract. Answers what went:
+    {"payments_deleted", "payments_usd", "buybacks_unlinked"}."""
+    _admin(authorization, x_api_key)
+    return _found(report.delete_contract(_sf(), contract_id), "contract")
 
 
 @router.post("/platform/admin/contracts/{contract_id}/payments", include_in_schema=False)

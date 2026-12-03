@@ -254,6 +254,7 @@ def test_contract_routes_need_an_admin_key(env):
         ("POST", "/platform/admin/contracts/c1/payments", {"received_on": "2026-11-02", "amount_usd": 5}),
         ("PATCH", "/platform/admin/contract-payments/p1", {"amount_usd": 6}),
         ("DELETE", "/platform/admin/contract-payments/p1", None),
+        ("DELETE", "/platform/admin/contracts/c1", None),
     ):
         assert call(method, path, body)[0] == 401, path
         assert call(method, path, body, key="gk_user")[0] == 403, path
@@ -1531,6 +1532,64 @@ def test_a_recorded_contract_payment_can_be_corrected(env):
         assert call("PATCH", f"/platform/admin/contract-payments/{pid}", bad, key="gk_admin")[0] == 400, bad
     assert call("PATCH", "/platform/admin/contract-payments/nope", {"note": "x"}, key="gk_admin")[0] == 404
     assert report.build(env.sf, admin=True, now=NOW)["revenue"]["contracts_usd"] == "150.50"
+
+
+def test_a_contract_can_be_deleted_with_its_payments_and_its_buybacks_stay(env):
+    """A contract entered as a test goes for good: its payments and their
+    revenue with it. A buyback made from it is a real purchase: it stays,
+    with no contract. The other contracts are untouched."""
+    from greencompute_gateway.application import treasury
+
+    report.update_settings(env.sf, {"treasury_wallet": WALLET, "since": ""})
+    keep = report.create_contract(env.sf, {"name": "Real", "monthly_usd": 1000, "starts_on": "2026-10-01",
+                                           "term_months": 3})
+    gone = report.create_contract(env.sf, {"name": "Test", "budget_usd": 500, "starts_on": "2026-10-01"})
+    report.record_contract_payment(env.sf, keep["contract_id"], received_on="2026-10-02", amount_usd=1000)
+    for day, amount in (("2026-10-03", 200), ("2026-11-03", 50.5)):
+        report.record_contract_payment(env.sf, gone["contract_id"], received_on=day, amount_usd=amount)
+    for block, day, cid in ((9_145_513, 5, gone["contract_id"]), (9_300_000, 20, keep["contract_id"])):
+        treasury.record_from_chain(env.sf, netuid=110, wallet=WALLET, hotkey=OTHER, block=block, event_index=1,
+                                   tx_hash=f"0x{block:064x}", tao_rao=10 * G, alpha_rao=1000 * G, tao_usd=300.0,
+                                   when=datetime(2026, 10, day, tzinfo=UTC))
+        assert call("PATCH", f"/platform/admin/treasury-buybacks/chain:{block}:1", {"contract_id": cid},
+                    key="gk_admin")[0] == 200
+    before = report.build(env.sf, now=NOW)
+    assert before["revenue"]["contracts_usd"] == "1250.50"
+    assert [c["name"] for c in before["contracts"]] == ["Real", "Test"]
+    bought = before["buybacks"]["treasury_buyback_usd"]
+
+    status, out = call("DELETE", f"/platform/admin/contracts/{gone['contract_id']}", key="gk_admin")
+    assert status == 200 and out == {"deleted": True, "contract_id": gone["contract_id"], "name": "Test",
+                                     "payments_deleted": 2, "payments_usd": "250.50", "buybacks_unlinked": 1}
+    # Read straight after, with no wait for the cache: the contract and its revenue are gone.
+    after = report.build(env.sf, now=NOW)
+    assert after["revenue"]["contracts_usd"] == "1000.00"
+    assert [c["name"] for c in after["contracts"]] == ["Real"]
+    assert [c["name"] for c in report.list_contracts(env.sf)] == ["Real"]
+    # The buyback is still counted, with no contract; the other one keeps its own.
+    assert after["buybacks"]["treasury_buyback_usd"] == bought
+    assert [(r["bought_on"], r["contract"]) for r in after["buybacks"]["log"]] == [
+        ("2026-10-20", "Real"), ("2026-10-05", None)]
+    rows = {r["block"]: r["contract_id"] for r in treasury.purchases(env.sf, netuid=110, wallet=WALLET)}
+    assert rows == {9_145_513: None, 9_300_000: keep["contract_id"]}
+    kept = report.list_contracts(env.sf)[0]
+    assert (kept["received_usd"], len(kept["payments"]), kept["bought_back_usd"]) == ("1000.00", 1, "3000.00")
+    # Its payments are gone with it, not left behind for a later contract to pick up.
+    from greencompute_persistence import session_scope
+    from greencompute_persistence.orm import ContractPaymentORM
+    from sqlalchemy import select
+
+    with session_scope(env.sf) as session:
+        assert [p.contract_id for p in session.scalars(select(ContractPaymentORM)).all()] == [keep["contract_id"]]
+    # Its title is free again, and a second delete finds nothing.
+    assert call("DELETE", f"/platform/admin/contracts/{gone['contract_id']}", key="gk_admin")[0] == 404
+    assert call("DELETE", "/platform/admin/contracts/nope", key="gk_admin")[0] == 404
+    again = report.create_contract(env.sf, {"name": "Test", "starts_on": "2026-12-01"})
+    assert (again["received_usd"], again["payments"], again["bought_back_usd"]) == ("0.00", [], "0.00")
+    # An archived contract can be deleted too.
+    report.update_contract(env.sf, again["contract_id"], {"archived": True})
+    assert call("DELETE", f"/platform/admin/contracts/{again['contract_id']}", key="gk_admin")[0] == 200
+    assert [c["name"] for c in report.list_contracts(env.sf)] == ["Real"]
 
 
 def test_the_public_report_gives_usd_totals_only(env, monkeypatch):
