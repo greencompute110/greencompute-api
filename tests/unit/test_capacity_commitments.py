@@ -54,6 +54,16 @@ EPOCH = "110-9626400"
 BLOCK = 9_626_402
 
 
+@pytest.fixture(autouse=True)
+def _fixed_list_prices(monkeypatch):
+    """The figures in these tests are worked out by hand at these list
+    prices, so they don't change when the price list does."""
+    from greencompute_protocol import GPU_RATE_CENTS_PER_HOUR
+
+    monkeypatch.setitem(GPU_RATE_CENTS_PER_HOUR, "rtx4090", 40)
+    monkeypatch.setitem(GPU_RATE_CENTS_PER_HOUR, "rtx5090", 70)
+
+
 def _key(name: str) -> str:
     return Keypair.create_from_uri(f"//{name}").ss58_address
 

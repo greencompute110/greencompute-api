@@ -23,6 +23,16 @@ from greencompute_protocol import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _fixed_list_prices(monkeypatch):
+    """The figures in these tests are worked out by hand at these list
+    prices, so they don't change when the price list does."""
+    from greencompute_protocol import GPU_RATE_CENTS_PER_HOUR
+
+    monkeypatch.setitem(GPU_RATE_CENTS_PER_HOUR, "rtx4090", 40)
+    monkeypatch.setitem(GPU_RATE_CENTS_PER_HOUR, "rtx5090", 70)
+
+
 class Capacity:
     """How many more deployments the fake scheduler would place."""
 

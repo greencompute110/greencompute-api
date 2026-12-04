@@ -42,6 +42,16 @@ JANUARY = datetime(2027, 1, 5, 12, 0, tzinfo=UTC)  # the quarter NOW is in has e
 G = 10**9
 
 
+@pytest.fixture(autouse=True)
+def _fixed_list_prices(monkeypatch):
+    """The figures in these tests are worked out by hand at these list
+    prices, so they don't change when the price list does."""
+    from greencompute_protocol import GPU_RATE_CENTS_PER_HOUR
+
+    monkeypatch.setitem(GPU_RATE_CENTS_PER_HOUR, "rtx4090", 40)
+    monkeypatch.setitem(GPU_RATE_CENTS_PER_HOUR, "rtx5090", 70)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path / 'gc.sqlite'}"
