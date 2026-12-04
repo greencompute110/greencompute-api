@@ -89,6 +89,17 @@ def require_miner_request(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing miner timestamp")
 
     auth_mode = x_miner_auth_mode or "hmac"
+    if auth_mode != "hotkey" and not settings.miner_hmac_auth_enabled:
+        # The caller picks the mode, so a shared-secret sign-in must not be a
+        # way round the hotkey: whoever knows (or guesses) a miner's secret
+        # would be that miner. Refused before the secret is even looked up.
+        metrics.increment("auth.failure.miner_shared_secret_off")
+        print(f"[AUTH REJECT] hotkey={expected_hotkey} auth_mode={auth_mode} reason=shared_secret_sign_in_is_off",
+              flush=True)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="miner requests must be signed with the miner hotkey (X-Miner-Auth-Mode: hotkey)",
+        )
     signed = SignedRequest(
         actor_id=expected_hotkey,
         nonce=x_miner_nonce,

@@ -16,6 +16,10 @@ os.environ["GREENCOMPUTE_SANCTIONS_ORACLE_ENABLED"] = "false"
 # The TLS certificate watch never connects anywhere in tests
 # (tests/unit/test_tls_watch.py calls it with the connection faked).
 os.environ["GREENCOMPUTE_TLS_WATCH_ENABLED"] = "false"
+# Miners sign with a shared secret in most tests (the local development
+# mode); it is off by default everywhere else. tests/unit/test_miner_auth.py
+# covers the default.
+os.environ["GREENCOMPUTE_MINER_HMAC_AUTH"] = "true"
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = ROOT.parent

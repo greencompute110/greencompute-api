@@ -8,6 +8,7 @@ from greencompute_persistence import CredentialStore, get_metrics_store, key_exp
 from greencompute_protocol import MemoryReplayStore, SignedRequest, verify_payload, verify_payload_hotkey
 from greencompute_control_plane.infrastructure.repository import ControlPlaneRepository
 from greencompute_validator.application.services import service
+from greencompute_validator.config import settings
 
 
 
@@ -101,6 +102,16 @@ def require_miner_request(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing miner timestamp")
 
     auth_mode = x_miner_auth_mode or "hmac"
+    if auth_mode != "hotkey" and not settings.miner_hmac_auth_enabled:
+        # The caller picks the mode: a shared-secret sign-in must not be a way
+        # round the hotkey (see the control plane's require_miner_request).
+        metrics.increment("auth.failure.miner_shared_secret_off")
+        print(f"[AUTH REJECT] hotkey={expected_hotkey} auth_mode={auth_mode} reason=shared_secret_sign_in_is_off",
+              flush=True)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="miner requests must be signed with the miner hotkey (X-Miner-Auth-Mode: hotkey)",
+        )
     signed = SignedRequest(
         actor_id=expected_hotkey,
         nonce=x_miner_nonce,

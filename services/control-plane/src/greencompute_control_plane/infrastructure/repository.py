@@ -145,6 +145,14 @@ class ControlPlaneRepository:
         with session_scope(self.session_factory) as session:
             existing = session.get(MinerORM, registration.hotkey)
             row = existing or MinerORM(hotkey=registration.hotkey)
+            if existing is not None:
+                # A known miner's payout or address changing is rare and worth a
+                # line: it is what a takeover of the registration looks like.
+                for field in ("payout_address", "api_base_url", "validator_url"):
+                    before, after = getattr(existing, field), getattr(registration, field)
+                    if before != after:
+                        print(f"[MINER CHANGED] hotkey={registration.hotkey} {field}: {before!r} -> {after!r}",
+                              flush=True)
             row.payout_address = registration.payout_address
             row.api_base_url = registration.api_base_url
             row.validator_url = registration.validator_url

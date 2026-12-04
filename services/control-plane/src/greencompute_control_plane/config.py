@@ -71,6 +71,13 @@ class Settings(BaseModel):
     # signature verification. Kept aligned with validator's whitelist_enabled
     # so both services share the same gate.
     whitelist_enabled: bool = True
+    # A miner signs its requests with its hotkey (X-Miner-Auth-Mode: hotkey).
+    # Signing with a shared secret is for local development only and is OFF
+    # unless this is set: the secret is one the miner chose at registration,
+    # and on 1 December 2026 the operator miner's was the example from the
+    # docs, so anyone who guessed it could act as that miner (it re-pointed
+    # both catalog models at a third party's address).
+    miner_hmac_auth_enabled: bool = False
 
     # --- Credit-exhaustion pod lifecycle (opt-in "save my pod") ------------
     # When a rental's credits run out it is SUSPENDED (pod-safe docker stop,
@@ -106,6 +113,7 @@ settings = Settings(
     placement_failure_threshold=_int("GREENCOMPUTE_PLACEMENT_FAILURE_THRESHOLD", 3),
     idle_private_endpoint_timeout_seconds=_int("GREENCOMPUTE_IDLE_PRIVATE_ENDPOINT_TIMEOUT_SECONDS", 1800),
     whitelist_enabled=_bool("GREENCOMPUTE_WHITELIST_ENABLED", True),
+    miner_hmac_auth_enabled=_bool("GREENCOMPUTE_MINER_HMAC_AUTH", False),
     pod_storage_billing_enabled=_bool("GREENCOMPUTE_POD_STORAGE_BILLING_ENABLED", False),
     pod_exhaustion_reaper_enabled=_bool("GREENCOMPUTE_POD_EXHAUSTION_REAPER_ENABLED", False),
     pod_unsaved_grace_minutes=_int("GREENCOMPUTE_POD_UNSAVED_GRACE_MINUTES", 15),

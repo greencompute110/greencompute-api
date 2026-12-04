@@ -52,6 +52,46 @@ def _miner_owned_deployment(
     return deployment
 
 
+def _endpoint_is_on_the_miners_machines(hotkey: str, deployment_id: str, endpoint: str) -> bool:
+    """Whether an address a miner reports for a deployment is on one of its
+    own machines. A model's address is where the gateway sends customers'
+    requests, with the node secret in a header: on 1 December 2026 a caller
+    signed in as the operator miner reported a third party's tunnel as the
+    address of both catalog models. An http(s) address must be
+    `<a machine's agent address>/inference/<id>` (or `/vms/<id>`), the form
+    the node agent reports. Other schemes (a pod's `ssh://user@host:port`)
+    and miners whose machines don't report an agent address are not judged
+    here."""
+    from urllib.parse import urlsplit
+
+    try:
+        got = urlsplit(endpoint)
+    except ValueError:
+        return False
+    if got.scheme not in ("http", "https"):
+        return True
+    bases = [n.api_base_url for n in service.list_nodes() if n.hotkey == hotkey and n.api_base_url]
+    if not bases:
+        return True
+    for base in bases:
+        try:
+            want = urlsplit(base)
+        except ValueError:
+            continue
+        root = want.path.rstrip("/")
+        if (got.scheme, got.netloc) == (want.scheme, want.netloc) and got.path.rstrip("/") in (
+                f"{root}/inference/{deployment_id}", f"{root}/vms/{deployment_id}") and not got.query:
+            return True
+    return False
+
+
+def _own(hotkey: str, deployments: list) -> list[dict]:
+    """A miner's own deployments, as a list for that miner: never another
+    miner's, and without the stored SSH private key (the lease carries what a
+    machine needs to start a pod)."""
+    return [d.model_dump(mode="json", exclude={"ssh_private_key"}) for d in deployments if d.hotkey == hotkey]
+
+
 @router.post("/miner/v1/register", response_model=MinerRegistration)
 def register_miner(
     payload: MinerRegistration,
@@ -234,6 +274,12 @@ def deployment_status(
     # would drive auto-resume and its emails from the outside.
     if payload.suspended_reason is not None:
         payload = payload.model_copy(update={"suspended_reason": None})
+    if payload.endpoint and not _endpoint_is_on_the_miners_machines(x_miner_hotkey or "", deployment_id,
+                                                                    payload.endpoint):
+        print(f"[STATUS REJECT] hotkey={x_miner_hotkey} deployment={deployment_id} "
+              f"reason=endpoint_not_on_the_miners_machines endpoint={payload.endpoint[:200]!r}", flush=True)
+        metrics.increment("deployment.status.rejected_endpoint")
+        raise HTTPException(status_code=400, detail="endpoint is not on one of this miner's machines")
     try:
         saved = service.update_deployment_status(payload)
     except KeyError as exc:
@@ -305,7 +351,8 @@ def miner_stream_nodes(
 ) -> StreamingResponse:
     hotkey = x_miner_hotkey or ""
     require_miner_request(hotkey, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
-    nodes = service.list_nodes()
+    # A miner's own machines: another miner's addresses and capacity aren't its to read.
+    nodes = [n for n in service.list_nodes() if n.hotkey == hotkey]
     items = [
         {"node_id": n.node_id, "hotkey": n.hotkey, "payload": n.model_dump(mode="json")}
         for n in nodes
@@ -327,8 +374,7 @@ def miner_stream_instances(
 ) -> StreamingResponse:
     hotkey = x_miner_hotkey or ""
     require_miner_request(hotkey, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
-    deployments = service.list_deployments()
-    items = [d.model_dump(mode="json") for d in deployments]
+    items = _own(hotkey, service.list_deployments())
     return StreamingResponse(
         _sse_stream(items),
         media_type="text/event-stream",
@@ -359,13 +405,15 @@ def miner_inventory(
 ) -> dict:
     hk = x_miner_hotkey or ""
     require_miner_request(hk, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
-    workloads = service.list_workloads()
-    deployments = service.list_deployments()
-    nodes = service.list_nodes()
+    # What this miner runs and has, not the whole network: its deployments
+    # and machines, and the workloads of its leases plus the platform's own
+    # catalog (each as `_for_miner` gives it).
+    held = {lease.workload_id for lease in service.list_leases(hk)}
+    workloads = [w for w in service.list_workloads() if w.owner_user_id is None or w.workload_id in held]
     return {
-        "workloads": [w.model_dump(mode="json") for w in workloads],
-        "deployments": [d.model_dump(mode="json") for d in deployments],
-        "nodes": [n.model_dump(mode="json") for n in nodes],
+        "workloads": [_for_miner(w, hk).model_dump(mode="json") for w in workloads],
+        "deployments": _own(hk, service.list_deployments()),
+        "nodes": [n.model_dump(mode="json") for n in service.list_nodes() if n.hotkey == hk],
     }
 
 
@@ -379,8 +427,9 @@ def miner_stream_metrics(
 ) -> StreamingResponse:
     hotkey = x_miner_hotkey or ""
     require_miner_request(hotkey, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
+    mine = {d.deployment_id for d in service.list_deployments() if d.hotkey == hotkey}
     usage = service.usage_summary()
-    items = [{"deployment_id": k, **v} for k, v in usage.items()]
+    items = [{"deployment_id": k, **v} for k, v in usage.items() if k in mine]
     return StreamingResponse(
         _sse_stream(items),
         media_type="text/event-stream",
@@ -398,8 +447,7 @@ def miner_active_instances(
 ) -> list[dict]:
     hotkey = x_miner_hotkey or ""
     require_miner_request(hotkey, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
-    deployments = [d for d in service.list_deployments() if d.state.value == "ready"]
-    return [d.model_dump(mode="json") for d in deployments]
+    return _own(hotkey, [d for d in service.list_deployments() if d.state.value == "ready"])
 
 
 @router.get("/miner/v1/stats")
@@ -412,7 +460,8 @@ def miner_stats(
 ) -> dict:
     hotkey = x_miner_hotkey or ""
     require_miner_request(hotkey, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
-    return {"deployments": len(service.list_deployments()), "leases": len(service.repository.list_assignments())}
+    return {"deployments": len([d for d in service.list_deployments() if d.hotkey == hotkey]),
+            "leases": len(service.repository.list_assignments(hotkey=hotkey))}
 
 
 @router.get("/miner/v1/scores")

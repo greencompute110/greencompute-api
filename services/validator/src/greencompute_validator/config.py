@@ -43,6 +43,10 @@ class Settings(BaseModel):
     fraud_proxy_noise_floor: float = Field(default=0.02, ge=0.0, le=1.0)
     fraud_proxy_high_threshold: float = Field(default=0.20, ge=0.0, le=1.0)
     whitelist_enabled: bool = True
+    # Miners sign with their hotkey. Shared-secret signing is for local
+    # development and OFF unless this is set (see the control plane's setting
+    # of the same name).
+    miner_hmac_auth_enabled: bool = False
     flux_inference_floor_pct: float = Field(default=0.20, ge=0.0, le=1.0)
     flux_rental_floor_pct: float = Field(default=0.10, ge=0.0, le=1.0)
     flux_rebalance_interval_seconds: float = Field(default=30.0, ge=1.0)
@@ -124,6 +128,7 @@ settings = Settings(
     fraud_proxy_noise_floor=_float("GREENCOMPUTE_FRAUD_PROXY_NOISE_FLOOR", "FRAUD_PROXY_NOISE_FLOOR", 0.02),
     fraud_proxy_high_threshold=_float("GREENCOMPUTE_FRAUD_PROXY_HIGH_THRESHOLD", "FRAUD_PROXY_HIGH_THRESHOLD", 0.20),
     whitelist_enabled=_bool("GREENCOMPUTE_WHITELIST_ENABLED", "WHITELIST_ENABLED", True),
+    miner_hmac_auth_enabled=_bool("GREENCOMPUTE_MINER_HMAC_AUTH", "MINER_HMAC_AUTH", False),
     flux_inference_floor_pct=_float("GREENCOMPUTE_FLUX_INFERENCE_FLOOR_PCT", "FLUX_INFERENCE_FLOOR_PCT", 20.0) / 100.0,
     flux_rental_floor_pct=_float("GREENCOMPUTE_FLUX_RENTAL_FLOOR_PCT", "FLUX_RENTAL_FLOOR_PCT", 10.0) / 100.0,
     flux_rebalance_interval_seconds=_float("GREENCOMPUTE_FLUX_REBALANCE_INTERVAL_SECONDS", "FLUX_REBALANCE_INTERVAL_SECONDS", 30.0),
