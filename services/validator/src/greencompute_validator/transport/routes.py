@@ -930,6 +930,17 @@ def get_capacity_audit() -> dict:
     }
 
 
+@router.get("/validator/v1/whitelisted-miners")
+def get_whitelisted_miners() -> dict:
+    """Public — the miner hotkeys this validator accepts machines from.
+    `enabled`: whether the whitelist is enforced; when it is, a machine
+    reporting under any other hotkey is not served and is not evidence in
+    the capacity audit. Hotkeys only (they are public on chain); labels and
+    notes stay with staff (GET /validator/v1/whitelist)."""
+    hotkeys = sorted(entry.hotkey for entry in service.repository.list_whitelist())
+    return {"enabled": bool(validator_settings.whitelist_enabled), "hotkeys": hotkeys}
+
+
 @router.get("/validator/v1/audit/hotkey.pub")
 def get_audit_hotkey() -> dict:
     """Public — the validator's SS58 hotkey address. Auditors use this to
