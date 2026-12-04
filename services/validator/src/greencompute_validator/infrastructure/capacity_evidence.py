@@ -38,6 +38,8 @@ from greencompute_validator.domain.capacity import HOURS_PER_MONTH, gpu_key
 
 REPORT_SETTINGS_KEY = "report:settings"  # the gateway's network report settings
 DEFAULT_LISTED_WITHIN_DAYS = 30
+# How far ahead of our clock a machine's own report time may be and still be believed.
+CLOCK_AHEAD_SECONDS = 300
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -96,7 +98,8 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
     `{"providers": {hotkey: public label}, "operators": {hotkey},
       "od": {hotkey: {model: GPUs}}, "ct": {hotkey: {model: GPUs}},
       "contract_rates": {model: cents per GPU-hour},
-      "online_od": {hotkey: {model: GPUs}}, "online_known": bool}`.
+      "online_od": {hotkey: {model: GPUs}}, "online_known": bool,
+      "reporters": {hotkey: [hotkeys its listed machines report under]}}`.
     A contract rate is what the active contracts for a model pay, all of
     them together (their monthly value over their GPUs and the hours in a
     month): the audit has one price per model, whoever the provider is.
@@ -104,7 +107,10 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
     `online_within_seconds`: the weights count those alone. `online_known`
     is false when machines are listed and not one of them reported in that
     time, which is the control plane having been away, not every machine
-    at once."""
+    at once. The time a machine reported is the one it sent, by its own
+    clock: one that is ahead of ours by more than `CLOCK_AHEAD_SECONDS` is
+    not believed, and that machine is not online (else a machine could
+    date one report years ahead and stay online for ever)."""
     now = now or datetime.now(UTC)
     today = now.astimezone(UTC).date()
     with session_scope(session_factory) as session:
@@ -115,7 +121,9 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
 
         od: dict[str, dict[str, int]] = {}
         online_od: dict[str, dict[str, int]] = {}
+        reporters: dict[str, set[str]] = {}
         fresh = timedelta(seconds=online_within_seconds)
+        ahead = timedelta(seconds=CLOCK_AHEAD_SECONDS)
         listed = any_online = False
         operators: set[str] = set()
         for machine in listed_machines(session, now=now):
@@ -128,8 +136,9 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
                 owner = machine["hotkey"]
                 operators.add(owner)
             _add(od, owner, machine["gpu_model"], machine["gpu_count"])
+            reporters.setdefault(owner, set()).add(machine["hotkey"])
             listed = True
-            if now - machine["observed_at"] <= fresh:
+            if -ahead <= now - machine["observed_at"] <= fresh:
                 any_online = True
                 _add(online_od, owner, machine["gpu_model"], machine["gpu_count"])
 
@@ -147,4 +156,5 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
                 totals[1] += int(row.gpu_count)
     contract_rates = {model: cents / gpus / HOURS_PER_MONTH for model, (cents, gpus) in monthly.items() if gpus > 0}
     return {"providers": providers, "operators": operators, "od": od, "ct": ct, "contract_rates": contract_rates,
-            "online_od": online_od, "online_known": any_online or not listed}
+            "online_od": online_od, "online_known": any_online or not listed,
+            "reporters": {owner: sorted(hotkeys) for owner, hotkeys in reporters.items()}}

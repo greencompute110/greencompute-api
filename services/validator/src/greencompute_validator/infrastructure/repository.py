@@ -179,6 +179,14 @@ class ValidatorRepository:
             session.add(row)
         return challenge
 
+    def void_challenge(self, challenge_id: str, reason: str) -> None:
+        """Mark a challenge void (`payload["void"]` = why): the validator
+        could not put it to the miner, so it counts for nobody."""
+        with session_scope(self.session_factory) as session:
+            row = session.get(ProbeChallengeORM, challenge_id)
+            if row is not None:
+                row.payload = {**(row.payload or {}), "void": reason}
+
     def get_challenge(self, challenge_id: str) -> ProbeChallenge | None:
         with session_scope(self.session_factory) as session:
             row = session.get(ProbeChallengeORM, challenge_id)

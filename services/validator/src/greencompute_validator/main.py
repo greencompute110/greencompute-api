@@ -13,7 +13,7 @@ from greencompute_persistence import (
     load_runtime_settings,
     render_prometheus_text,
 )
-from greencompute_validator.application.services import service
+from greencompute_validator.application.services import CapacityAuditUnavailable, service
 from greencompute_validator.config import settings as service_settings
 from greencompute_validator.transport.routes import router
 
@@ -119,6 +119,11 @@ async def _validator_worker_loop() -> None:
                                     netuid=chain.netuid,
                                 )
                                 _last_audited_epoch_end = end_block
+                except CapacityAuditUnavailable as exc:
+                    # Weights follow the capacity audit and it couldn't be
+                    # made: nothing was published, the weights on chain
+                    # stand, and the epoch is tried again at the next check.
+                    logging.getLogger(__name__).error("epoch not closed yet: %s", exc)
                 except Exception:
                     logging.getLogger(__name__).exception("audit-epoch tick failed")
             # Managed provider wallets. Wrapped separately: this moves real

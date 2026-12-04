@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import itertools
 import importlib.util
 import json
 import sys
@@ -37,6 +38,7 @@ from greencompute_persistence.orm import (
     MinerWhitelistORM,
     NodeFarmerORM,
     NodeInventoryORM,
+    WeightSnapshotORM,
 )
 from greencompute_protocol import ChainWeightCommit, MetagraphEntry, NodeCapability, ProbeResult
 from greencompute_validator.application import services as validator_services
@@ -423,6 +425,9 @@ EVIDENCE = {
     "online_od": {FARM_A: {"rtx4090": 8}, FARM_B: {"rtx5090": 8}, FARM_D: {"a4000": 2},
                   OPERATOR: {"rtx4090": 4, "rtx5090": 8}},
     "online_known": True,
+    # The hotkeys each miner's machines report under: every machine here is
+    # run by the operator, the providers' included.
+    "reporters": {FARM_A: [OPERATOR], FARM_B: [OPERATOR], FARM_D: [OPERATOR], OPERATOR: [OPERATOR]},
 }
 
 
@@ -658,6 +663,26 @@ def test_online_is_the_machines_that_reported_in_time(repo):
     # A network with no machines listed has nothing to be unsure about.
     empty = ValidatorRepository(database_url="sqlite:///:memory:", bootstrap=True)
     assert load(empty.session_factory, now=NOW)["online_known"] is True
+
+
+def test_a_report_dated_ahead_of_our_clock_is_not_online(repo):
+    """The time a machine reported is the one it sent. One dated years
+    ahead would be "within 15 minutes" for ever: a clock more than five
+    minutes ahead of ours is not believed."""
+    seed(repo.session_factory)
+    load = capacity_evidence.load_evidence
+
+    def b1_dated(ahead):
+        with session_scope(repo.session_factory) as s:
+            s.get(NodeInventoryORM, "b1").observed_at = NOW + ahead
+        return load(repo.session_factory, now=NOW)
+
+    assert capacity_evidence.CLOCK_AHEAD_SECONDS == 300
+    assert b1_dated(timedelta(seconds=300))["online_od"] == EVIDENCE["online_od"]     # a clock a little fast
+    for ahead in (timedelta(seconds=301), timedelta(days=3650)):
+        evidence = b1_dated(ahead)
+        assert FARM_B not in evidence["online_od"] and evidence["online_known"] is True
+        assert evidence["od"] == EVIDENCE["od"]                                       # still listed
 
 
 def test_listed_means_what_the_network_report_means(repo):
@@ -1000,14 +1025,13 @@ def test_with_the_flag_on_and_no_audited_capacity_the_scorecards_stand(svc, monk
     out = svc.generate_audit_report(epoch_id=EPOCH, start_block=1, end_block=2, netuid=110)
     assert out.report_json["capacity_audit"]["weights_in_use"] is False
     assert out.report_json["capacity_audit"]["incentive"]["in_use"] is False
-    # The chain can't be read: the same.
-    svc._chain = FakeChain(fail_read=True)
-    snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id="110-9626760")
-    assert set(snapshot.weights) == {OPERATOR} and [uids for uids, _ in svc._chain.weights] == [[155]]
     # A publish by hand (no epoch) reads the chain afresh and follows it when it can.
     svc._chain = FakeChain()
     snapshot = svc.publish_weight_snapshot(netuid=110)
     assert snapshot.weights == {FARM_A: SHARE_A, FARM_B: SHARE_B}
+    # The audit switched off, or no chain at all: there is no audit to wait for. The scorecards.
+    monkeypatch.setattr(validator_services.validator_settings, "capacity_audit_enabled", False)
+    assert set(svc.publish_weight_snapshot(netuid=110, epoch_id="110-9627120").weights) == {OPERATOR}
 
 
 def test_only_the_last_few_epochs_are_kept_in_memory(svc):
@@ -1267,7 +1291,7 @@ def test_contract_miners_earn_by_the_gpus_under_contract():
     assert out["rules"] == {"on_demand_factor": 1.0, "online_within_seconds": 900}
     by = {m["hotkey"]: m for m in out["miners"]}
     assert [m["hotkey"] for m in out["miners"]] == [m["hotkey"] for m in _five_wallets()["miners"]]
-    assert by[W1] == {"hotkey": W1, "uid": 11, "online": {"rtx4090": 8, "rtx5090": 8},
+    assert by[W1] == {"hotkey": W1, "uid": 11, "online": {"rtx4090": 8, "rtx5090": 8}, "reports_as": [W1],
                       "probes": {"sent": 0, "passed": 0}, "quality": 1.0,
                       "counted": {"od": {"rtx4090": 8, "rtx5090": 8}, "ct": {}}, "value_cents_per_hour": 880.0}
     assert by[W4]["counted"] == {"od": {}, "ct": {"rtx5090": 288}} and by[W4]["value_cents_per_hour"] == 20160
@@ -1310,6 +1334,25 @@ def test_failed_probes_take_their_share_of_on_demand_weight_away():
     assert out["weights"][W1] == 880 * 0.9 / total and out["weights"][W4] == 20160 / total
 
 
+def test_a_miners_probes_are_those_of_the_hotkeys_its_machines_report_under():
+    """A probe is recorded under the hotkey the machine reports under. A
+    provider whose machines the operator runs has no probes under its own
+    hotkey: without this its on-demand GPUs would never lose anything."""
+    operator = _key("TheOperator")
+    probes = {operator: {"sent": 4, "passed": 3}, W3: {"sent": 2, "passed": 2}}
+    out = _weights(probes=probes, reporters={W1: [operator], W2: [operator], W3: [W3, operator]})
+    by = {m["hotkey"]: m for m in out["miners"]}
+    assert by[W1]["reports_as"] == [operator] and by[W1]["probes"] == {"sent": 4, "passed": 3}
+    assert (by[W1]["quality"], by[W1]["value_cents_per_hour"]) == (0.75, 880 * 0.75)
+    assert by[W2]["value_cents_per_hour"] == 560 * 0.75
+    # Machines under two hotkeys: the probes of both, added up.
+    assert by[W3]["reports_as"] == sorted([W3, operator]) and by[W3]["probes"] == {"sent": 6, "passed": 5}
+    # A contract miner has no machine with us: it reports under nobody but itself.
+    assert by[W4]["reports_as"] == [W4] and by[W4]["probes"] == {"sent": 0, "passed": 0}
+    # Not said: every miner under its own hotkey.
+    assert {m["hotkey"]: m["probes"]["sent"] for m in _weights(probes=probes)["miners"]}[W1] == 0
+
+
 def test_the_owner_can_make_a_gpu_on_demand_count_for_more_or_less():
     double = _weights(on_demand_factor=2)
     total = 2 * (880 + 560 + 560) + 20160 + 1920
@@ -1317,6 +1360,10 @@ def test_the_owner_can_make_a_gpu_on_demand_count_for_more_or_less():
     assert double["rules"]["on_demand_factor"] == 2.0
     none = _weights(on_demand_factor=0)
     assert none["weights"] == {W4: 20160 / 22080, W5: 1920 / 22080}
+    # Anything but a number from 0 up makes no weights at all (infinity would make them all NaN).
+    for factor in (float("inf"), float("nan"), -1):
+        with pytest.raises(ValueError, match="on_demand_factor"):
+            _weights(on_demand_factor=factor)
 
 
 def test_only_registered_miners_with_something_counted_have_weight():
@@ -1335,9 +1382,13 @@ def test_only_registered_miners_with_something_counted_have_weight():
     assert capacity.incentive(nobody, online_od=WALLET_OD)["weights"] == {}
 
 
-def _probe(hotkey, *, success=True, kind="inference_verification", results=None, challenge_id="c"):
+_probe_ids = itertools.count(1)
+
+
+def _probe(hotkey, *, success=True, kind="inference_verification", results=None, challenge_id=None, void=None):
     answer = {"hotkey": hotkey, "success": success, "latency_ms": 300.0}
-    return {"challenge": {"challenge_id": challenge_id, "hotkey": hotkey, "node_id": "n", "kind": kind},
+    return {"challenge": {"challenge_id": challenge_id or f"c{next(_probe_ids)}", "hotkey": hotkey, "node_id": "n",
+                          "kind": kind, "payload": {"model_id": "m", **({"void": void} if void else {})}},
             "results": [answer] if results is None else results}
 
 
@@ -1355,6 +1406,22 @@ def test_probes_are_counted_from_the_reports_own_list():
     assert capacity.probe_counts(probes) == {W1: {"sent": 3, "passed": 2}, W2: {"sent": 1, "passed": 0},
                                              W3: {"sent": 2, "passed": 0}}
     assert capacity.probe_counts(None) == {} and capacity.probe_counts([]) == {}
+    assert capacity.probe_counts("junk") == {}
+
+
+def test_a_void_probe_and_one_listed_twice_count_for_nobody(auditor):
+    failed = _probe(W1, success=False)
+    probes = [_probe(W1), failed, dict(failed),                       # the failed one, listed a second time
+              _probe(W1, success=False, void="the model is still loading"),
+              _probe(W2, void="the validator could not reach its gateway")]
+    assert capacity.probe_counts(probes) == {W1: {"sent": 2, "passed": 1}}
+    assert auditor.capacity.probe_counts(probes) == capacity.probe_counts(probes)
+    # A challenge without an id can't be told from another: each counts.
+    anonymous = [_probe(W1), _probe(W1)]
+    for item in anonymous:
+        del item["challenge"]["challenge_id"]
+    assert capacity.probe_counts(anonymous) == auditor.capacity.probe_counts(anonymous) == {
+        W1: {"sent": 2, "passed": 2}}
 
 
 def test_the_auditor_counts_probes_the_same(auditor):
@@ -1382,27 +1449,30 @@ def _canary(svc, hotkey, *, success, challenge_id):
 
 
 def test_the_weights_count_what_the_report_publishes_and_the_auditor_recomputes_them(svc, auditor, monkeypatch):
-    """Flag on. Farmer A has one machine online of its two and passed 3 of
-    its 4 probes; Farmer B's machine is online. The weights set on chain
-    are the report's `incentive.weights`, the probes they counted are the
-    report's own list, and the independent auditor, from the report alone,
-    arrives at the same weights."""
+    """Flag on. Farmer A has one machine online of its two; Farmer B's
+    machine is online. The operator runs both, so they report, and are
+    probed, under the operator's hotkey: it passed 3 of 4 probes. The
+    weights set on chain are the report's `incentive.weights`, the probes
+    they counted are the report's own list, and the independent auditor,
+    from the report alone, arrives at the same weights."""
     monkeypatch.setattr(validator_services.validator_settings, "weights_from_capacity_audit", True)
     _reports_now(svc, "a1", "b1")
     for n, passed in enumerate((True, True, True, False)):
-        _canary(svc, FARM_A, success=passed, challenge_id=f"probe-a{n}")
-    _canary(svc, FARM_B, success=True, challenge_id="probe-b0")
+        _canary(svc, OPERATOR, success=passed, challenge_id=f"probe-a{n}")
+    # A question the validator could not put to the miner: recorded, void, nobody's failure.
+    _canary(svc, OPERATOR, success=False, challenge_id="probe-b0")
+    svc.repository.void_challenge("probe-b0", "the model is still loading")
 
     snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id=EPOCH)
     # A probe that lands after the weights were set is the next epoch's.
-    _canary(svc, FARM_A, success=False, challenge_id="probe-late")
+    _canary(svc, OPERATOR, success=False, challenge_id="probe-late")
     out = svc.generate_audit_report(epoch_id=EPOCH, start_block=9_626_040, end_block=9_626_400, netuid=110)
     audit = out.report_json["capacity_audit"]
     incentive = audit["incentive"]
 
     # Farmer A: 8 RTX 4090 online at 40, three probes of four; its 20 H100 under contract at 200.
-    # Farmer B: 8 RTX 5090 online at 70. (Its L40S contract has no price: it counts for 0.)
-    value_a, value_b = 8 * 40 * 0.75 + 20 * 200, 8 * 70
+    # Farmer B: 8 RTX 5090 online at 70, the same probes. (Its L40S contract has no price: it counts for 0.)
+    value_a, value_b = 8 * 40 * 0.75 + 20 * 200, 8 * 70 * 0.75
     assert snapshot.weights == incentive["weights"] == {FARM_A: value_a / (value_a + value_b),
                                                          FARM_B: value_b / (value_a + value_b)}
     assert [sorted(zip(uids, weights)) for uids, weights in svc._chain.weights] == [
@@ -1410,6 +1480,8 @@ def test_the_weights_count_what_the_report_publishes_and_the_auditor_recomputes_
     assert incentive["in_use"] is True and incentive["online_known"] is True and audit["weights_in_use"] is False
     by = {m["hotkey"]: m for m in incentive["miners"]}
     assert by[FARM_A]["probes"] == {"sent": 4, "passed": 3} and by[FARM_A]["online"] == {"rtx4090": 8}
+    assert by[FARM_A]["reports_as"] == by[FARM_B]["reports_as"] == [OPERATOR] and by[FARM_B]["quality"] == 0.75
+    assert out.report_json["probes"][4]["challenge"]["payload"]["void"] == "the model is still loading"
     assert by[FARM_A]["counted"] == {"od": {"rtx4090": 8}, "ct": {"h100": 20}}
     assert by[OPERATOR]["online"] == {} and by[OPERATOR]["value_cents_per_hour"] == 0
     assert [p["challenge"]["challenge_id"] for p in out.report_json["probes"]] == [
@@ -1433,6 +1505,9 @@ def test_the_weights_count_what_the_report_publishes_and_the_auditor_recomputes_
         "a probe result flipped": lambda r: r["probes"][3]["results"][0].update(success=True),
         "a failed probe left out": lambda r: r["probes"].pop(3),
         "a better quality": lambda r: stated(r, FARM_A).update(quality=1.0),
+        "the void probe counted": lambda r: r["probes"][4]["challenge"]["payload"].pop("void"),
+        "a failed probe called void": lambda r: r["probes"][3]["challenge"]["payload"].update(void="our fault"),
+        "said to report under another hotkey": lambda r: stated(r, FARM_A).update(reports_as=[FARM_A]),
         "more GPUs online than listed": lambda r: stated(r, FARM_B)["online"].update(rtx5090=12),
         "an offline machine counted": lambda r: stated(r, FARM_A)["counted"]["od"].update(rtx4090=16),
         "a rounded weight": lambda r: r["capacity_audit"]["incentive"]["weights"].update(
@@ -1478,3 +1553,177 @@ def test_every_miner_and_model_gets_its_turn_at_the_canary(svc, monkeypatch):
     for _ in range(10):
         svc.run_attestation_tick()
     assert asked == sorted(pairs) * 2
+
+
+NEXT_EPOCH = "110-9626760"
+
+
+def _close_epoch(svc, epoch_id, end_block):
+    snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id=epoch_id)
+    out = svc.generate_audit_report(epoch_id=epoch_id, start_block=end_block - 360, end_block=end_block, netuid=110)
+    return snapshot, out.report_json
+
+
+def _nothing_published(svc):
+    with session_scope(svc.repository.session_factory) as s:
+        return s.query(WeightSnapshotORM).count() == 0 and svc._chain.weights == []
+
+
+def test_an_audit_that_cannot_be_made_sets_no_weights_and_is_tried_again(svc, monkeypatch):
+    """Flag on, and the chain doesn't answer. Falling back to the
+    scorecards would hand that whole epoch to whoever they favour (one
+    hotkey, today). Nothing is published: the weights on chain stay as they
+    are, and the worker tries the epoch again at its next check."""
+    monkeypatch.setattr(validator_services.validator_settings, "weights_from_capacity_audit", True)
+    good_chain, svc._chain = svc._chain, FakeChain(fail_read=True)
+    for _ in range(3):   # every try reads the chain again: a failure is not remembered
+        with pytest.raises(validator_services.CapacityAuditUnavailable):
+            svc.publish_weight_snapshot(netuid=110, epoch_id=EPOCH)
+    assert svc._chain.reads == 3 and _nothing_published(svc) and svc._capacity_weights_used == set()
+    # By hand too, and the route says so instead of failing without a word.
+    with pytest.raises(validator_services.CapacityAuditUnavailable):
+        svc.publish_weight_snapshot(netuid=110)
+    monkeypatch.setattr(validator_routes, "service", svc)
+    monkeypatch.setattr(validator_routes, "require_admin_api_key", lambda *a, **k: None)
+    with pytest.raises(HTTPException) as refused:
+        validator_routes.publish_weights(netuid=110, authorization=None, x_api_key=None)
+    assert refused.value.status_code == 503 and _nothing_published(svc)
+
+    # The chain answers: the same epoch closes, with its own audit.
+    svc._chain = good_chain
+    snapshot, report_json = _close_epoch(svc, EPOCH, 9_626_400)
+    assert snapshot.weights == {FARM_A: SHARE_A, FARM_B: SHARE_B}
+    assert report_json["capacity_audit"]["incentive"]["in_use"] is True
+    assert report_json["weight_snapshot"]["weights"] == snapshot.weights
+
+
+def test_with_the_flag_off_an_epoch_without_an_audit_is_exactly_as_before(svc):
+    svc._chain = FakeChain(fail_read=True)
+    snapshot, report_json = _close_epoch(svc, EPOCH, 9_626_400)
+    assert set(snapshot.weights) == {OPERATOR} and "capacity_audit" not in report_json
+    assert [uids for uids, _ in svc._chain.weights] == [[155]] and svc._chain.reads == 1
+
+
+def test_probes_that_cannot_be_read_leave_the_epoch_without_an_audit(svc, monkeypatch):
+    """The audit counts the report's own probes: without them there is no
+    audit. Flag off, weights don't read it at all. Flag on, no weights are
+    set and the epoch is tried again (it used to escape as a bare error)."""
+    def broken(now=None):
+        raise RuntimeError("the database is away")
+
+    working = svc._probe_records
+    monkeypatch.setattr(svc, "_probe_records", broken)
+    snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id=EPOCH)
+    assert set(snapshot.weights) == {OPERATOR} and svc._capacity_audits == {} and svc._chain.reads == 0
+    assert svc.capacity_audit_for_epoch(EPOCH, 110) is None and svc._chain.reads == 0
+
+    monkeypatch.setattr(validator_services.validator_settings, "weights_from_capacity_audit", True)
+    with pytest.raises(validator_services.CapacityAuditUnavailable):
+        svc.publish_weight_snapshot(netuid=110, epoch_id=NEXT_EPOCH)
+    assert NEXT_EPOCH not in svc._capacity_audits and svc._capacity_weights_used == set()
+    monkeypatch.setattr(svc, "_probe_records", working)
+    assert svc.publish_weight_snapshot(netuid=110, epoch_id=NEXT_EPOCH).weights == {FARM_A: SHARE_A, FARM_B: SHARE_B}
+
+
+def test_weights_that_cannot_be_made_leave_the_audit_standing(svc, auditor, monkeypatch):
+    """The audit and the weights that follow it are made apart: when the
+    weights can't be (a factor that is no number, say), the audit is still
+    in the report and on chain, as it was before there were such weights."""
+    monkeypatch.setattr(validator_services.validator_settings, "capacity_on_demand_factor", float("inf"))
+    snapshot, report_json = _close_epoch(svc, EPOCH, 9_626_400)
+    audit = report_json["capacity_audit"]
+    assert "incentive" not in audit and audit["weights"] == {FARM_A: SHARE_A, FARM_B: SHARE_B}
+    assert set(snapshot.weights) == {OPERATOR}
+    check = _auditors_verdict(auditor, report_json, COMMITMENTS, svc._chain.anchors[-1])
+    assert check.problems == [] and not check.incentive_present
+    # With the flag on there are no weights to follow: none are set until it is put right.
+    monkeypatch.setattr(validator_services.validator_settings, "weights_from_capacity_audit", True)
+    with pytest.raises(validator_services.CapacityAuditUnavailable):
+        svc.publish_weight_snapshot(netuid=110, epoch_id=NEXT_EPOCH)
+
+
+def test_a_miner_cannot_answer_the_canary_itself(svc):
+    """The canary's answer is the validator's own observation. The route
+    miners post probe results to used to take one for a canary too, if it
+    got there before the validator's: a miner marking its own exam."""
+    from greencompute_protocol import ProbeChallenge
+
+    svc.repository.save_challenge(ProbeChallenge(challenge_id="canary-1", hotkey=OPERATOR, node_id="a1",
+                                                 kind="inference_verification", payload={"model_id": "m"}))
+    mine = ProbeResult(challenge_id="canary-1", hotkey=OPERATOR, node_id="a1", latency_ms=1.0, throughput=999.0,
+                       success=True)
+    with pytest.raises(validator_services.InvalidProbeResultError, match="answered by the validator"):
+        svc.submit_probe_result(mine)
+    assert svc.repository.get_result("canary-1", OPERATOR) is None
+    # Any other kind of probe is the miner's to answer, as before.
+    svc.repository.save_challenge(ProbeChallenge(challenge_id="latency-1", hotkey=OPERATOR, node_id="a1",
+                                                 kind="latency", payload={}))
+    svc.submit_probe_result(mine.model_copy(update={"challenge_id": "latency-1"}))
+    assert svc.repository.get_result("latency-1", OPERATOR) is not None
+
+
+def test_a_question_the_validator_could_not_ask_is_void(svc, monkeypatch):
+    """The canary goes through our own gateway. When the question never
+    reached a model the miner had ready, the failure is not the miner's:
+    the probe is recorded as it always was (the scorecards read it as
+    before) and marked void, and the weights that follow the audit leave it
+    out. When the gateway took the question and the miner's side failed, it
+    counts."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    settings = validator_services.validator_settings
+    monkeypatch.setattr(settings, "gateway_url", "http://gateway.test")
+    monkeypatch.setattr(settings, "inference_canary_api_key", "canary-key")
+
+    def http(code):
+        return urllib.error.HTTPError("http://gateway.test", code, "no", {}, io.BytesIO(b"{}"))
+
+    def asked(outcome):
+        def urlopen(req, timeout=None):
+            raise outcome
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        result = svc.run_inference_canary(OPERATOR, "qwen")
+        challenge = svc.repository.get_challenge(result.challenge_id)
+        assert result.success is False and result.readiness_failures == 1    # recorded as it always was
+        return challenge.payload.get("void")
+
+    assert asked(http(409)) == "the model is still loading"
+    assert asked(http(404)) == "the gateway does not know the model"
+    assert asked(http(401)) == asked(http(403)) == "the gateway refused the validator's key"
+    assert asked(http(429)) == "the gateway rate-limited the validator"
+    assert asked(http(402)) == "the validator's account has no credit"
+    for unreachable in (ConnectionRefusedError(111, "refused"), ConnectionResetError(104, "reset"),
+                        __import__("socket").gaierror(-2, "no such host")):
+        assert asked(urllib.error.URLError(unreachable)) == "the validator could not reach its gateway"
+    assert asked(ConnectionResetError(104, "reset")) == "the validator could not reach its gateway"
+    assert asked(http(500)) == "the gateway failed on its own"
+    # A 503 that says the model is at capacity: it is working, on customers' requests.
+    from greencompute_gateway.domain.routing import ModelUnavailableError
+    from greencompute_gateway.infrastructure.inference_client import InferenceBusyError
+    from greencompute_gateway.transport.routes import _inference_failure
+
+    def gateway_answer(exc):
+        failure = _inference_failure(exc)
+        body = json.dumps({"detail": failure.detail, "error": {"code": failure.error_code}}).encode()
+        return urllib.error.HTTPError("http://gateway.test", failure.status_code, "no", {}, io.BytesIO(body))
+
+    busy = gateway_answer(InferenceBusyError("busy", status_code=503))
+    assert busy.code == 503 and asked(busy) == "the model is at capacity with customers' requests"
+    # The miner's own: no replica can serve, the model failed or took too long.
+    down = gateway_answer(ModelUnavailableError("no replica of qwen can serve right now"))
+    assert down.code == 503 and asked(down) is None
+    for theirs in (http(503), http(502), http(504), TimeoutError("timed out"),
+                   urllib.error.URLError(TimeoutError("timed out"))):
+        assert asked(theirs) is None
+    for junk in (None, b"", b"not json", b"[]", b'{"detail": 5}', b'{"detail": {"message": 5}}'):
+        assert ValidatorService._model_at_capacity(junk) is False
+    # No gateway address or key to ask with: void as well.
+    monkeypatch.setattr(settings, "inference_canary_api_key", None)
+    result = svc.run_inference_canary(OPERATOR, "qwen")
+    assert svc.repository.get_challenge(result.challenge_id).payload["void"].startswith("the validator has no")
+
+    # The report lists them all; the count for the weights is the six that were the miner's.
+    counts = capacity.probe_counts(svc._probe_records())
+    assert counts == {OPERATOR: {"sent": 6, "passed": 0}}

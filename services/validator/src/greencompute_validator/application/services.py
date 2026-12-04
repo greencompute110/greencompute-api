@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import threading
 from datetime import UTC, datetime, timedelta
 from math import ceil
@@ -71,6 +72,11 @@ class UnknownCapabilityError(KeyError):
 
 class UnknownProbeChallengeError(KeyError):
     pass
+
+
+class CapacityAuditUnavailable(RuntimeError):
+    """Weights follow the capacity audit (the switch is on) and the audit
+    could not be made right now. No weights are published; try again."""
 
 
 class InvalidProbeResultError(ValueError):
@@ -194,6 +200,10 @@ class ValidatorService:
             raise UnknownProbeChallengeError(f"challenge not found: {result.challenge_id}")
         if challenge.hotkey != result.hotkey or challenge.node_id != result.node_id:
             raise InvalidProbeResultError(f"challenge mismatch for hotkey={result.hotkey} node={result.node_id}")
+        if challenge.kind == capacity_codec.PROBE_KIND:
+            # The canary's answer is the validator's own observation. A miner
+            # writing it would be marking its own exam (and weights count it).
+            raise InvalidProbeResultError("an inference check is answered by the validator, not by the miner")
         if self.repository.get_result(result.challenge_id, result.hotkey) is not None:
             raise InvalidProbeResultError(f"duplicate result for challenge={result.challenge_id} hotkey={result.hotkey}")
 
@@ -419,18 +429,24 @@ class ValidatorService:
                 prices=dict(GPU_RATE_CENTS_PER_HOUR),
                 contract_rates=evidence["contract_rates"],
             )
+        except Exception:
+            logger.exception("capacity audit failed; this epoch goes without it")
+            return None
+        # The weights that follow. On their own: if they can't be made, the
+        # audit still stands (the report and the result on chain keep it).
+        try:
             audit["incentive"] = capacity_codec.incentive(
                 audit,
                 online_od=evidence["online_od"],
                 online_known=evidence["online_known"],
                 probes=capacity_codec.probe_counts(probes if probes is not None else self._probe_records()),
+                reporters=evidence["reporters"],
                 on_demand_factor=validator_settings.capacity_on_demand_factor,
                 online_within_seconds=online_within,
             )
-            return audit
         except Exception:
-            logger.exception("capacity audit failed; this epoch goes without it")
-            return None
+            logger.exception("the weights that follow the capacity audit could not be made this epoch")
+        return audit
 
     def _probe_records(self, now: datetime | None = None) -> list[dict]:
         """The probes of the epoch that just closed, as the audit report
@@ -488,7 +504,15 @@ class ValidatorService:
         """The epoch's capacity audit, read from the chain once: the weights
         (when they follow it) and the audit report share it."""
         if epoch_id not in self._capacity_audits:
-            self._capacity_audits[epoch_id] = self.build_capacity_audit(netuid, self.probes_for_epoch(epoch_id))
+            try:
+                probes = self.probes_for_epoch(epoch_id)
+            except Exception:
+                # Without the epoch's probes there is no audit: one made
+                # without them would count probes the report then lists.
+                logger.exception("the epoch's probes could not be read; %s goes without a capacity audit", epoch_id)
+                self._capacity_audits[epoch_id] = None
+            else:
+                self._capacity_audits[epoch_id] = self.build_capacity_audit(netuid, probes)
             for old in list(self._capacity_audits)[:-8]:  # the last few epochs are plenty
                 self._capacity_audits.pop(old, None)
                 self._capacity_weights_used.discard(old)
@@ -496,10 +520,29 @@ class ValidatorService:
 
     def _capacity_audit_weights(self, epoch_id: str | None, netuid: int | None) -> dict[str, float] | None:
         """The audit's weights (`incentive`) for this publish, or None to
-        keep the scorecards' (no audit this epoch, or nobody's capacity
-        counts for anything)."""
+        keep the scorecards'.
+
+        The audit has weights: those. The audit was made and nobody's
+        capacity counts for anything (no miner has committed yet), or there
+        is no audit to make (it is switched off, or there is no chain):
+        None, the scorecards stand. The audit, or its weights, could not be
+        made (the chain didn't answer, say): `CapacityAuditUnavailable`.
+        Nothing is published then, the weights on chain stay as they are,
+        and the worker tries the epoch again at its next tick. Falling back
+        to the scorecards instead would move a whole epoch's emission on one
+        failed read."""
+        if not validator_settings.capacity_audit_enabled or not self._chain:
+            logger.warning("weights by audited capacity are on, but there is no capacity audit to make "
+                           "(it is switched off, or there is no chain): using the scorecards")
+            return None
         audit = self.capacity_audit_for_epoch(epoch_id, netuid) if epoch_id else self.build_capacity_audit(netuid)
-        weights = ((audit or {}).get("incentive") or {}).get("weights") or {}
+        incentive = (audit or {}).get("incentive")
+        if not isinstance(incentive, dict):
+            if epoch_id:
+                self._capacity_audits.pop(epoch_id, None)   # read again at the next try
+            raise CapacityAuditUnavailable(
+                "weights follow the capacity audit, and it could not be made: no weights are set for now")
+        weights = incentive.get("weights") or {}
         if not weights:
             logger.warning("weights by audited capacity are on, but the audit has none: using the scorecards")
             return None
@@ -1369,6 +1412,43 @@ class ValidatorService:
 
     # --- Inference attestation canary (Phase 2F) -----------------------
 
+    # Answers of our own gateway that mean the canary never reached a model
+    # the miner had ready, and why. Anything else it answers (503 no replica
+    # serving, 502 and 504 from the model, a timeout, a reply without the
+    # nonce) is the miner's. A failure of the model is never a 500 from the
+    # gateway (those are 502, 503, 504): a 500 is the gateway's own.
+    _VOID_CANARY_STATUS = {
+        401: "the gateway refused the validator's key",
+        402: "the validator's account has no credit",
+        403: "the gateway refused the validator's key",
+        404: "the gateway does not know the model",
+        409: "the model is still loading",
+        429: "the gateway rate-limited the validator",
+        500: "the gateway failed on its own",
+    }
+
+    @staticmethod
+    def _model_at_capacity(body: bytes | None) -> bool:
+        """Whether a 503 from the gateway says the model is at capacity:
+        every replica has as many customer requests in progress as it
+        takes. The model is working; the gateway never counts that against
+        it, and neither does a probe. (The gateway says it in the answer's
+        `detail.message`; tests hold the two together.)"""
+        import json
+
+        try:
+            detail = (json.loads(body or b"{}") or {}).get("detail")
+        except (ValueError, AttributeError):
+            return False
+        message = detail.get("message") if isinstance(detail, dict) else detail
+        return isinstance(message, str) and "at capacity" in message
+
+    def _void_probe(self, challenge_id: str, reason: str) -> None:
+        try:
+            self.repository.void_challenge(challenge_id, reason)
+        except Exception:
+            logger.exception("could not mark probe %s void", challenge_id)
+
     def run_inference_canary(self, hotkey: str, model_id: str) -> ProbeResult:
         """Fire a canary chat-completion against the gateway and score the
         response.
@@ -1418,6 +1498,9 @@ class ValidatorService:
         gw = validator_settings.gateway_url
         key = validator_settings.inference_canary_api_key
         if not gw or not key:
+            # Nothing was asked of the miner: the probe is void (it counts for
+            # nobody in the weights that follow the capacity audit).
+            self._void_probe(challenge.challenge_id, "the validator has no gateway address or key to ask with")
             result = ProbeResult(
                 challenge_id=challenge.challenge_id,
                 hotkey=hotkey,
@@ -1451,6 +1534,11 @@ class ValidatorService:
         readiness_failures = 0
         response_text = ""
         proxy_suspected = False
+        # Why the probe is void, when the question never reached a model the
+        # miner had ready: our own side failed, or the model is still loading.
+        # A void probe is recorded as it always was (the scorecards read it
+        # as before); the weights that follow the capacity audit leave it out.
+        void: str | None = None
         try:
             with urlopen(req, timeout=validator_settings.inference_canary_timeout_seconds) as resp:
                 payload = json.loads(resp.read())
@@ -1502,10 +1590,25 @@ class ValidatorService:
             latency_ms = (_time.perf_counter() - started) * 1000.0
             readiness_failures = 1
             logger.warning("inference canary http %s for %s: %s", exc.code, model_id, exc.reason)
+            void = self._VOID_CANARY_STATUS.get(exc.code)
+            if void is None and exc.code == 503:
+                try:
+                    body = exc.read()
+                except Exception:  # noqa: BLE001 — the answer's body is a hint, no more
+                    body = None
+                if self._model_at_capacity(body):
+                    void = "the model is at capacity with customers' requests"
         except Exception as exc:  # noqa: BLE001 — probe-scoped catch
             latency_ms = (_time.perf_counter() - started) * 1000.0
             readiness_failures = 1
             logger.warning("inference canary error for %s: %s", model_id, exc)
+            # Our gateway could not be reached at all (refused, reset, no such
+            # host). A timeout is not this: the gateway took the request.
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, (ConnectionRefusedError, ConnectionResetError, socket.gaierror)):
+                void = "the validator could not reach its gateway"
+        if void:
+            self._void_probe(challenge.challenge_id, void)
 
         throughput = (tokens / max(latency_ms, 1.0)) * 1000.0 if success else 0.0
         prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()

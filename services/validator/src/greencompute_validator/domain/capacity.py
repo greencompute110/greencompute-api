@@ -74,7 +74,12 @@ auditor (greencompute-node, greencompute-audit). Change one only with them.
    stopped reporting counts for nothing, and failed probes take their
    share away. A miner nobody probed this epoch (none of its GPUs runs a
    catalog model, all of them rented for example) loses nothing: probes
-   only ever take away.
+   only ever take away. A probe is recorded under the hotkey the machine
+   reports under, so a miner's probes are those of the hotkeys its
+   machines report under (`reports_as`), which is its own unless an
+   operator runs its machines. A probe the validator could not put to
+   the miner (no key, its own gateway unreachable, the model still
+   loading) is void and counts for nobody.
 
 Everything here is pure: no chain, no database. The chain reader is
 domain/chain.py (`read_commitments`), the evidence is
@@ -82,6 +87,7 @@ infrastructure/capacity_evidence.py.
 """
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 
@@ -487,21 +493,33 @@ PROBE_KIND = "inference_verification"
 
 
 def probe_counts(probes: list[dict] | None) -> dict[str, dict[str, int]]:
-    """How each miner did on the epoch's probes: hotkey -> {"sent",
+    """How each hotkey did on the epoch's probes: hotkey -> {"sent",
     "passed"}, counted from the audit report's own `probes` list, so that
     anybody holding the report counts the same. A probe is a challenge of
     kind `inference_verification` with an answer on file: the first result
     under it that names the challenge's hotkey. It passed when that result
-    says `success` is true. A challenge with no answer (the validator
-    stopped between asking and recording) is not counted either way."""
+    says `success` is true. Not counted either way: a challenge with no
+    answer (the validator stopped between asking and recording); one whose
+    payload says it is `void` (the validator could not put it to the
+    miner: see `run_inference_canary`); and a challenge id seen before in
+    the list."""
     counts: dict[str, dict[str, int]] = {}
-    for item in probes or []:
+    seen: set[str] = set()
+    for item in probes if isinstance(probes, list) else []:
         challenge = item.get("challenge") if isinstance(item, dict) else None
         if not isinstance(challenge, dict) or challenge.get("kind") != PROBE_KIND:
             continue
         hotkey = challenge.get("hotkey")
         if not isinstance(hotkey, str) or not hotkey:
             continue
+        payload = challenge.get("payload")
+        if isinstance(payload, dict) and payload.get("void"):
+            continue
+        challenge_id = challenge.get("challenge_id")
+        if isinstance(challenge_id, str) and challenge_id:
+            if challenge_id in seen:
+                continue
+            seen.add(challenge_id)
         answer = next((r for r in item.get("results") or []
                        if isinstance(r, dict) and r.get("hotkey") == hotkey), None)
         if answer is None:
@@ -519,6 +537,7 @@ def incentive(
     online_od: dict[str, dict[str, int]] | None,
     online_known: bool = True,
     probes: dict[str, dict[str, int]] | None = None,
+    reporters: dict[str, list[str]] | None = None,
     on_demand_factor: float = 1.0,
     online_within_seconds: int | float = 900,
 ) -> dict:
@@ -531,12 +550,15 @@ def incentive(
       away, not every machine at once, and each miner's listed machines
       count as online (nobody loses weight to our own outage).
     - `probes`: `probe_counts` of the epoch's probes.
+    - `reporters`: miner hotkey -> the hotkeys its listed machines report
+      under. A miner not named reports under its own.
     - `on_demand_factor`: how much a GPU on demand counts beside a GPU
-      under contract. 1: the same.
+      under contract. 1: the same. A number from 0 up.
 
     Per miner, in the audit's order: `online`, the GPUs online per model;
-    `probes` sent and passed, and `quality`, passed over sent (1 when none
-    was sent); `counted`, per kind and model the GPUs its weight counts (on
+    `reports_as`, the hotkeys its machines report under (sorted); `probes`
+    sent and passed, those of the hotkeys in `reports_as` added up, and
+    `quality`, passed over sent (1 when none was sent); `counted`, per kind and model the GPUs its weight counts (on
     demand: the smaller of verified and online; contract: verified); and
     `value_cents_per_hour`: counted GPUs at the audit's prices, the part on
     demand times `quality` times `on_demand_factor`. `weights` are the
@@ -546,6 +568,8 @@ def incentive(
     prices = audit.get("prices_cents_per_gpu_hour") or {}
     counts = probes or {}
     factor = float(on_demand_factor)
+    if not math.isfinite(factor) or factor < 0:
+        raise ValueError(f"on_demand_factor must be a number from 0 up, not {on_demand_factor!r}")
     miners = []
     for m in audit.get("miners") or []:
         hotkey = m["hotkey"]
@@ -555,8 +579,9 @@ def incentive(
                    if min(n, online.get(model, 0)) > 0},
             "ct": dict(m["verified"]["ct"]),
         }
-        sent = int((counts.get(hotkey) or {}).get("sent", 0))
-        passed = int((counts.get(hotkey) or {}).get("passed", 0))
+        reports_as = sorted({r for r in (reporters or {}).get(hotkey) or [hotkey] if isinstance(r, str) and r})
+        sent = sum(int((counts.get(r) or {}).get("sent", 0)) for r in reports_as)
+        passed = sum(int((counts.get(r) or {}).get("passed", 0)) for r in reports_as)
         quality = passed / sent if sent > 0 else 1.0
         on_demand = sum(n * prices.get(model, 0) for model, n in counted["od"].items())
         contract = sum(n * prices.get(model, 0) for model, n in counted["ct"].items())
@@ -564,6 +589,7 @@ def incentive(
             "hotkey": hotkey,
             "uid": m.get("uid"),
             "online": online,
+            "reports_as": reports_as,
             "probes": {"sent": sent, "passed": passed},
             "quality": quality,
             "counted": counted,

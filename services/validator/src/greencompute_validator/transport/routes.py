@@ -21,6 +21,7 @@ from greencompute_protocol import (
 )
 from greencompute_validator.config import settings as validator_settings
 from greencompute_validator.application.services import (
+    CapacityAuditUnavailable,
     InvalidProbeResultError,
     UnknownCapabilityError,
     UnknownProbeChallengeError,
@@ -164,7 +165,10 @@ def publish_weights(
     `?netuid=110` to force mainnet publication in a mixed deployment."""
     require_admin_api_key(authorization, x_api_key)
     effective = netuid if netuid is not None else validator_settings.bittensor_netuid
-    return service.publish_weight_snapshot(netuid=effective).model_dump(mode="json")
+    try:
+        return service.publish_weight_snapshot(netuid=effective).model_dump(mode="json")
+    except CapacityAuditUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.get("/validator/v1/debug/results")
