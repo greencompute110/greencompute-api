@@ -1727,3 +1727,28 @@ def test_a_question_the_validator_could_not_ask_is_void(svc, monkeypatch):
     # The report lists them all; the count for the weights is the six that were the miner's.
     counts = capacity.probe_counts(svc._probe_records())
     assert counts == {OPERATOR: {"sent": 6, "passed": 0}}
+
+
+def test_a_contract_miners_gpus_under_contract_are_its_contract_evidence(repo):
+    """A contract miner keeps bare metal for the platform's contract
+    customers. Staff set its GPUs under contract on its provider record
+    (`terms.contract_gpus`); they are its contract evidence, beside any
+    customer contract linked to it, and never touch the contracts (revenue)."""
+    seed(repo.session_factory)
+    sf = repo.session_factory
+    miner = report.create_farmer(sf, name="Contract miner W4", hotkey=W4,
+                                 terms={"contract_gpus": {"RTX 5090": 240}})
+    assert miner["terms"]["contract_gpus"] == {"rtx5090": 240}
+    evidence = capacity_evidence.load_evidence(sf, now=NOW)
+    assert evidence["ct"][W4] == {"rtx5090": 240} and evidence["providers"][W4] == miner["public_label"]
+    assert evidence["ct"][FARM_A] == EVIDENCE["ct"][FARM_A] and evidence["contract_rates"] == EVIDENCE["contract_rates"]
+    # Payment terms left out keep their value; GPUs can be changed on their own.
+    report.update_farmer(sf, miner["farmer_id"], {"terms": {"contract_gpus": {"rtx5090": 200}}})
+    assert capacity_evidence.load_evidence(sf, now=NOW)["ct"][W4] == {"rtx5090": 200}
+    for bad in ({"contract_gpus": {"rtx5090": -1}}, {"contract_gpus": {"rtx5090": True}},
+                {"contract_gpus": [240]}, {"contract_gpus": {"": 3}}):
+        with pytest.raises(report.ReportError):
+            report.update_farmer(sf, miner["farmer_id"], {"terms": bad})
+    # Archived: no longer evidence.
+    report.update_farmer(sf, miner["farmer_id"], {"archived": True})
+    assert W4 not in capacity_evidence.load_evidence(sf, now=NOW)["ct"]

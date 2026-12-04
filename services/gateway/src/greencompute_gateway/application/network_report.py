@@ -353,7 +353,13 @@ def _farmer_out(row: FarmerORM) -> dict:
 
 def _terms(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    return {key: float(raw.get(key) or 0) for key in ("usd_per_gpu_hour", "revenue_share_pct", "monthly_fee_usd")}
+    out = {key: float(raw.get(key) or 0) for key in ("usd_per_gpu_hour", "revenue_share_pct", "monthly_fee_usd")}
+    gpus = raw.get("contract_gpus")
+    gpus = ({str(m): int(n) for m, n in gpus.items() if isinstance(n, int) and not isinstance(n, bool) and n > 0}
+            if isinstance(gpus, dict) else {})
+    if gpus:  # only a contract miner has any
+        out["contract_gpus"] = gpus
+    return out
 
 
 def _check_terms(terms) -> dict:
@@ -367,6 +373,23 @@ def _check_terms(terms) -> dict:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= float(value) <= top:
             raise ReportError(f"terms.{key} must be a number from 0 to {top:g}")
         out[key] = float(value)
+    # A contract miner's GPUs under contract, per model: bare metal it keeps
+    # for the platform's contract customers. The validator's capacity audit
+    # counts these as the miner's contract evidence. Staff set them.
+    from greencompute_gateway.infrastructure.analytics_repository import _gpu_key
+
+    gpus = terms.get("contract_gpus") or {}
+    if not isinstance(gpus, dict):
+        raise ReportError("terms.contract_gpus must be an object: GPU model -> GPUs")
+    counted: dict[str, int] = {}
+    for model, n in gpus.items():
+        key = _gpu_key(str(model or "")) if str(model or "").strip() else ""
+        if not key or isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 100_000:
+            raise ReportError("terms.contract_gpus must map a GPU model to a whole number of GPUs (0 to 100000)")
+        if n:
+            counted[key] = counted.get(key, 0) + n
+    if counted:
+        out["contract_gpus"] = counted
     return out
 
 

@@ -154,6 +154,16 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
                 totals = monthly.setdefault(model, [0, 0])
                 totals[0] += int(row.monthly_cents)
                 totals[1] += int(row.gpu_count)
+        # A contract miner's GPUs under contract, as staff set them on the
+        # provider (`terms.contract_gpus`): bare metal it keeps for the
+        # platform's contract customers. Counted beside the contracts above.
+        for farmer in farmers.values():
+            if not farmer.hotkey or farmer.archived_at is not None:
+                continue
+            gpus = (farmer.terms or {}).get("contract_gpus") if isinstance(farmer.terms, dict) else None
+            for model, n in (gpus.items() if isinstance(gpus, dict) else ()):
+                if isinstance(n, int) and not isinstance(n, bool) and n > 0 and gpu_key(str(model)):
+                    _add(ct, farmer.hotkey, gpu_key(str(model)), n)
     contract_rates = {model: cents / gpus / HOURS_PER_MONTH for model, (cents, gpus) in monthly.items() if gpus > 0}
     return {"providers": providers, "operators": operators, "od": od, "ct": ct, "contract_rates": contract_rates,
             "online_od": online_od, "online_known": any_online or not listed,
