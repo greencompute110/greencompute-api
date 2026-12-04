@@ -1754,6 +1754,13 @@ def test_a_contract_miners_gpus_under_contract_are_its_contract_evidence(repo):
                 {"contract_gpus": [240]}, {"contract_gpus": {"": 3}}):
         with pytest.raises(report.ReportError):
             report.update_farmer(sf, miner["farmer_id"], {"terms": bad})
+    # A customer contract the miner serves runs on those GPUs: the larger of the two, never the sum.
+    signed = report.create_contract(sf, {"name": "Served", "farmer_id": miner["farmer_id"], "gpu_model": "rtx5090",
+                                         "gpu_count": 150, "monthly_usd": 1000, "starts_on": "2026-11-01"})
+    assert capacity_evidence.load_evidence(sf, now=NOW)["ct"][W4] == {"rtx5090": 200}
+    report.update_contract(sf, signed["contract_id"], {"gpu_count": 260})
+    assert capacity_evidence.load_evidence(sf, now=NOW)["ct"][W4] == {"rtx5090": 260}
+    report.update_contract(sf, signed["contract_id"], {"archived": True})
     # Archived: no longer evidence.
     report.update_farmer(sf, miner["farmer_id"], {"archived": True})
     assert W4 not in capacity_evidence.load_evidence(sf, now=NOW)["ct"]

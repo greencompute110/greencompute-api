@@ -1155,6 +1155,12 @@ def test_a_contract_miners_gpus_are_capacity_like_the_audit_counts_them(env):
     assert (mine["gpus"], mine["contract_gpus"]) == (0, 240)
     public = report.build(env.sf, now=NOW)["gpus"]
     assert (public["total"], public["under_contract"]) == ("250+", "200+")
+    # A customer contract the miner serves runs on those GPUs: the larger of the two, never the sum.
+    served = report.create_contract(env.sf, {"name": "Served", "farmer_id": miner["farmer_id"], "gpu_model": "rtx5090",
+                                             "gpu_count": 200, "monthly_usd": 1000, "starts_on": "2026-11-01"})
+    assert report.build(env.sf, admin=True, now=NOW)["gpus"]["contract_gpus"] == 240
+    report.update_contract(env.sf, served["contract_id"], {"gpu_count": 300})
+    assert report.build(env.sf, admin=True, now=NOW)["gpus"]["contract_gpus"] == 300
 
 
 def test_contracts_are_a_revenue_stream_and_capacity(env):

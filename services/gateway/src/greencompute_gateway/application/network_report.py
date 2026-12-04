@@ -1081,8 +1081,10 @@ def contract_capacity(session_factory, today: date) -> list[dict]:
     audit checks against each miner's on-chain commitment
     (greencompute_validator.infrastructure.capacity_evidence): a running
     contract held by a provider with a miner hotkey, and the GPUs a
-    provider keeps under contract (`terms.contract_gpus`). A contract no
-    miner holds is revenue, not capacity. `rate_cents` is the contract's
+    provider keeps under contract (`terms.contract_gpus`). The contracts a
+    miner serves run on those GPUs, so per model it has the larger of the
+    two, never their sum. A contract no miner holds is revenue, not
+    capacity. `rate_cents` is the contract's
     own price per GPU-hour, used to value a GPU type we don't list a price
     for (0 for `contract_gpus`)."""
     out = []
@@ -1100,9 +1102,16 @@ def contract_capacity(session_factory, today: date) -> list[dict]:
             gpus = _terms(farmer.terms).get("contract_gpus") or {}
             for model, n in gpus.items():
                 key, label = _gpu(model)
-                if key and isinstance(n, int) and not isinstance(n, bool) and n > 0:
-                    out.append({"farmer_id": farmer.farmer_id, "gpu_model": key, "label": label,
-                                "gpu_count": n, "rate_cents": 0.0})
+                if not key or not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+                    continue
+                signed = [r for r in out if r["farmer_id"] == farmer.farmer_id and r["gpu_model"] == key]
+                if sum(r["gpu_count"] for r in signed) >= n:
+                    continue
+                rate = (sum(r["gpu_count"] * r["rate_cents"] for r in signed) / sum(r["gpu_count"] for r in signed)
+                        if signed else 0.0)
+                out = [r for r in out if r not in signed]
+                out.append({"farmer_id": farmer.farmer_id, "gpu_model": key, "label": label,
+                            "gpu_count": n, "rate_cents": rate})
     return out
 
 
