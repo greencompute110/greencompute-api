@@ -1075,18 +1075,33 @@ def delete_contract_payment(session_factory, payment_id: str) -> bool:
 
 
 def contract_capacity(session_factory, today: date) -> list[dict]:
-    """GPUs under an active contract: [{farmer_id, gpu_model, label,
-    gpu_count, rate_cents}]. `rate_cents` is the contract's own price per
-    GPU-hour, used to value a GPU type we don't list a price for."""
+    """GPUs under contract with a miner: [{farmer_id, gpu_model, label,
+    gpu_count, rate_cents}]. The same evidence the validator's capacity
+    audit checks against each miner's on-chain commitment
+    (greencompute_validator.infrastructure.capacity_evidence): a running
+    contract held by a provider with a miner hotkey, and the GPUs a
+    provider keeps under contract (`terms.contract_gpus`). A contract no
+    miner holds is revenue, not capacity. `rate_cents` is the contract's
+    own price per GPU-hour, used to value a GPU type we don't list a price
+    for (0 for `contract_gpus`)."""
     out = []
     with session_scope(session_factory) as session:
+        miners = {f.farmer_id: f for f in session.scalars(select(FarmerORM)).all()
+                  if f.hotkey and f.archived_at is None}
         for row in session.scalars(select(ContractORM).where(ContractORM.gpu_count > 0)).all():
-            if not row.gpu_model or not _contract_active(row, today):
+            if row.farmer_id not in miners or not row.gpu_model or not _contract_active(row, today):
                 continue
             key, label = _gpu(row.gpu_model)
             rate = (row.monthly_cents / row.gpu_count / HOURS_PER_MONTH) if row.monthly_cents else 0.0
             out.append({"farmer_id": row.farmer_id, "gpu_model": key, "label": label,
                         "gpu_count": int(row.gpu_count), "rate_cents": rate})
+        for farmer in miners.values():
+            gpus = _terms(farmer.terms).get("contract_gpus") or {}
+            for model, n in gpus.items():
+                key, label = _gpu(model)
+                if key and isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                    out.append({"farmer_id": farmer.farmer_id, "gpu_model": key, "label": label,
+                                "gpu_count": n, "rate_cents": 0.0})
     return out
 
 

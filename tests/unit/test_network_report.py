@@ -1141,8 +1141,24 @@ def test_a_lone_provider_shows_all_of_the_capacity(env):
 # --- contracts ----------------------------------------------------------------------
 
 
+def test_a_contract_miners_gpus_are_capacity_like_the_audit_counts_them(env):
+    # A provider with a miner hotkey and GPUs under contract: those GPUs are capacity.
+    miner = report.create_farmer(env.sf, name="Bare metal", hotkey=WALLET,
+                                 terms={"contract_gpus": {"rtx5090": 240}})
+    # No hotkey (nothing on chain to check it against) or archived: not capacity.
+    report.create_farmer(env.sf, name="No key", terms={"contract_gpus": {"rtx5090": 99}})
+    gone = report.create_farmer(env.sf, name="Gone", hotkey=OTHER, terms={"contract_gpus": {"rtx4090": 99}})
+    report.update_farmer(env.sf, gone["farmer_id"], {"archived": True})
+    gpus = report.build(env.sf, admin=True, now=NOW)["gpus"]
+    assert (gpus["gpus"], gpus["contract_gpus"], gpus["total_gpus"]) == (24, 240, 264)
+    mine = next(f for f in gpus["by_farmer"] if f["farmer_id"] == miner["farmer_id"])
+    assert (mine["gpus"], mine["contract_gpus"]) == (0, 240)
+    public = report.build(env.sf, now=NOW)["gpus"]
+    assert (public["total"], public["under_contract"]) == ("250+", "200+")
+
+
 def test_contracts_are_a_revenue_stream_and_capacity(env):
-    farmer = report.create_farmer(env.sf, name="Acme")
+    farmer = report.create_farmer(env.sf, name="Acme", hotkey=WALLET)
     report.assign_machine(env.sf, "node-a1", farmer_id=farmer["farmer_id"])
     status, contract = call("POST", "/platform/admin/contracts", {
         "name": "  Lab   One ", "farmer_id": farmer["farmer_id"], "gpu_model": "RTX 5090", "gpu_count": 40,
@@ -1154,7 +1170,7 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     assert (contract["monthly_usd"], contract["active"], contract["archived"], contract["received_usd"]) == (
         "14600.00", True, False, "0.00")
     cid = contract["contract_id"]
-    # A GPU type we don't list a price for is valued at its contract's own rate: 7300 / 10 / 730 h = $1.00.
+    # A contract no miner holds is revenue only, not capacity.
     report.create_contract(env.sf, {"name": "H100 lab", "gpu_model": "h100", "gpu_count": 10, "monthly_usd": 7300,
                                     "starts_on": "2026-11-10"})
     # One that has ended, one not started, one archived: none of them is capacity.
@@ -1166,26 +1182,25 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
                                            "starts_on": "2026-11-01"})
     assert report.update_contract(env.sf, gone["contract_id"], {"archived": True})["active"] is False
     gpus = report.build(env.sf, admin=True, now=NOW)["gpus"]
-    assert (gpus["gpus"], gpus["contract_gpus"], gpus["total_gpus"]) == (24, 50, 74)
+    assert (gpus["gpus"], gpus["contract_gpus"], gpus["total_gpus"]) == (24, 40, 64)
     assert [(m["label"], m["gpus"], m["contract_gpus"], m["total_gpus"]) for m in gpus["by_model"]] == [
-        ("H100", 0, 10, 10), ("RTX 4090", 16, 0, 16), ("RTX 5090", 8, 40, 48)]
+        ("RTX 4090", 16, 0, 16), ("RTX 5090", 8, 40, 48)]
     acme = gpus["by_farmer"][0]
-    # Acme: 8 x 0.40 + 40 x 0.70 = $31.20 an hour of $50.00 (plus 8 x 0.40 + 8 x 0.70 + 10 x 1.00 unassigned).
+    # Acme: 8 x 0.40 + 40 x 0.70 = $31.20 an hour of $40.00 (plus 8 x 0.40 + 8 x 0.70 unassigned).
     assert (acme["farmer"], acme["gpus"], acme["contract_gpus"], acme["usd_per_hour"], acme["share_pct"]) == (
-        "Farmer A", 8, 40, "31.20", 62.4)
+        "Farmer A", 8, 40, "31.20", 78.0)
     public = report.build(env.sf, now=NOW)["gpus"]
-    assert (public["total"], public["on_demand"], public["under_contract"]) == ("70+", "20+", "50+")
-    assert [(m["label"], m["gpus"]) for m in public["by_model"]] == [
-        ("H100", "10+"), ("RTX 4090", "10+"), ("RTX 5090", "40+")]
+    assert (public["total"], public["on_demand"], public["under_contract"]) == ("60+", "20+", "40+")
+    assert [(m["label"], m["gpus"]) for m in public["by_model"]] == [("RTX 4090", "10+"), ("RTX 5090", "40+")]
     assert public["providers"][0] == {
         "provider": "Farmer A", "gpus": "40+", "types": ["RTX 4090", "RTX 5090"],
         "by_model": [{"gpu_model": "rtx4090", "label": "RTX 4090", "gpus": "5+"},
                      {"gpu_model": "rtx5090", "label": "RTX 5090", "gpus": "40+"}],
-        "share_pct": 60, "share": "60%+"}
-    # Each type says its memory and what is under contract: the H100s are all under contract.
+        "share_pct": 75, "share": "75%+"}
+    # Each type says its memory and what is under contract.
     assert [(m["label"], m["vram_gb"], m["online"], m["under_contract"]) for m in public["by_model"]] == [
-        ("H100", 80, "0", "10+"), ("RTX 4090", 24, "5+", None), ("RTX 5090", 32, "5+", "40+")]
-    assert public["models"] == 3
+        ("RTX 4090", 24, "5+", None), ("RTX 5090", 32, "5+", "40+")]
+    assert public["models"] == 2
 
     # Payments received are revenue on the day they arrived, on either basis, and are bought back.
     status, payment = call("POST", f"/platform/admin/contracts/{cid}/payments",
@@ -1245,7 +1260,7 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
     # switched off there is no list at all.
     report.update_settings(env.sf, {"gpu_detail": "exact"})
     assert all("gpus" not in c for c in report.build(env.sf, now=NOW)["contracts"])
-    assert report.build(env.sf, now=NOW)["gpus"]["contract_gpus"] == 50  # the count is on the GPU page
+    assert report.build(env.sf, now=NOW)["gpus"]["contract_gpus"] == 40  # the count is on the GPU page
     report.update_settings(env.sf, {"gpu_detail": "bands", "show_contracts": False})
     hidden = report.build(env.sf, now=NOW)
     assert "contracts" not in hidden and hidden["revenue"]["contracts_usd"] == "14600.00"
@@ -1263,7 +1278,7 @@ def test_contracts_are_a_revenue_stream_and_capacity(env):
 
 
 def test_a_budget_contract_is_worth_its_budget_and_is_over_once_it_is_used_up(env):
-    farmer = report.create_farmer(env.sf, name="Acme")
+    farmer = report.create_farmer(env.sf, name="Acme", hotkey=WALLET)
     status, made = call("POST", "/platform/admin/contracts", {
         "name": "Prepaid GPU-hours", "farmer_id": farmer["farmer_id"], "gpu_model": "RTX 5090", "gpu_count": 8,
         "budget_usd": 10000, "used_usd": 2500, "starts_on": "2026-11-01"}, key="gk_admin")
