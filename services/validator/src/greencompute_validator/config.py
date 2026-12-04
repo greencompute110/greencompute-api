@@ -66,11 +66,16 @@ class Settings(BaseModel):
     # Off: no commitments are read and the report is exactly as before.
     capacity_audit_enabled: bool = True
     # KILL-SWITCH, default OFF: whether weights follow the audit. Off, the
-    # audit only SAYS what weights by audited capacity would be
-    # (`capacity_audit.weights`, a dry run) and weights are set from the
-    # scorecards exactly as before. Turning it on moves emission between
-    # miners: the subnet owner's decision.
+    # audit only SAYS what the weights would be
+    # (`capacity_audit.incentive.weights`, a dry run) and weights are set
+    # from the scorecards exactly as before. Turning it on moves emission
+    # between miners: the subnet owner's decision. Every validator that
+    # sets weights with greencompute-audit must run a version that reads
+    # `incentive` first, or it stops setting weights.
     weights_from_capacity_audit: bool = False
+    # How much a GPU on demand counts beside a GPU under contract in those
+    # weights. 1: the same. The owner's lever, published in every report.
+    capacity_on_demand_factor: float = Field(default=1.0, ge=0.0)
     # --- Platform-managed provider wallets ---
     # KILL-SWITCH, default OFF. When false the validator never generates a
     # keypair, never burns a provider's TAO and never moves alpha, so the
@@ -140,6 +145,8 @@ settings = Settings(
     capacity_audit_enabled=_bool("GREENCOMPUTE_CAPACITY_AUDIT_ENABLED", "CAPACITY_AUDIT_ENABLED", True),
     weights_from_capacity_audit=_bool(
         "GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT", "WEIGHTS_FROM_CAPACITY_AUDIT", False),
+    capacity_on_demand_factor=_float(
+        "GREENCOMPUTE_CAPACITY_ON_DEMAND_FACTOR", "CAPACITY_ON_DEMAND_FACTOR", 1.0),
     managed_wallets_enabled=_bool("GREENCOMPUTE_MANAGED_WALLETS_ENABLED", "MANAGED_WALLETS_ENABLED", False),
     managed_wallet_tick_interval_seconds=_float("GREENCOMPUTE_MANAGED_WALLET_TICK_INTERVAL_SECONDS", "MANAGED_WALLET_TICK_INTERVAL_SECONDS", 300.0),
     target_rpm_per_replica=_float("GREENCOMPUTE_FLUX_TARGET_RPM_PER_REPLICA", "FLUX_TARGET_RPM_PER_REPLICA", 30.0),

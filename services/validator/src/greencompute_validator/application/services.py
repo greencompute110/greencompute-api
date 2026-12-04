@@ -139,6 +139,11 @@ class ValidatorService:
         # whose weights did follow it.
         self._capacity_audits: dict[str, dict | None] = {}
         self._capacity_weights_used: set[str] = set()
+        # The probes of the epoch being closed, as the audit report lists
+        # them: the weights count the very list the report publishes.
+        self._epoch_probes: dict[str, list[dict]] = {}
+        # Which (miner, model) pair the next canary goes to.
+        self._canary_cursor = 0
 
         # Bittensor chain (lazy — only connects when enabled)
         self.metagraph = MetagraphCache()
@@ -379,11 +384,14 @@ class ValidatorService:
 
     # --- GPU capacity on chain: commitments and their audit ---
 
-    def build_capacity_audit(self, netuid: int | None = None) -> dict | None:
+    def build_capacity_audit(self, netuid: int | None = None, probes: list[dict] | None = None) -> dict | None:
         """Read every commitment on the netuid and audit the miners' capacity
-        against the machines and contracts we know (domain/capacity.py).
-        None when it is switched off, there is no chain, or anything in it
-        failed: weights and the audit report must never wait on this."""
+        against the machines and contracts we know (domain/capacity.py),
+        with the weights that follow (`incentive`). `probes` is the audit
+        report's own list for the epoch; without it, the probes of the last
+        epoch's length up to now. None when it is switched off, there is no
+        chain, or anything in it failed: weights and the audit report must
+        never wait on this."""
         if not validator_settings.capacity_audit_enabled or not self._chain:
             return None
         try:
@@ -391,9 +399,11 @@ class ValidatorService:
             from greencompute_validator.infrastructure.capacity_evidence import load_evidence
 
             block, commitments = self._chain.read_commitments()
+            online_within = validator_settings.node_inventory_timeout_seconds
             evidence = load_evidence(
-                self.repository.session_factory, whitelist_enabled=validator_settings.whitelist_enabled)
-            return capacity_codec.audit_capacity(
+                self.repository.session_factory, whitelist_enabled=validator_settings.whitelist_enabled,
+                online_within_seconds=online_within)
+            audit = capacity_codec.audit_capacity(
                 netuid=netuid if netuid is not None else self._chain.netuid,
                 block=block,
                 commitments=commitments,
@@ -409,25 +419,87 @@ class ValidatorService:
                 prices=dict(GPU_RATE_CENTS_PER_HOUR),
                 contract_rates=evidence["contract_rates"],
             )
+            audit["incentive"] = capacity_codec.incentive(
+                audit,
+                online_od=evidence["online_od"],
+                online_known=evidence["online_known"],
+                probes=capacity_codec.probe_counts(probes if probes is not None else self._probe_records()),
+                on_demand_factor=validator_settings.capacity_on_demand_factor,
+                online_within_seconds=online_within,
+            )
+            return audit
         except Exception:
             logger.exception("capacity audit failed; this epoch goes without it")
             return None
+
+    def _probe_records(self, now: datetime | None = None) -> list[dict]:
+        """The probes of the epoch that just closed, as the audit report
+        lists them: every challenge of the window with its results.
+
+        Block-to-timestamp mapping is imperfect (chain block times drift), so
+        the window is the epoch's length in wall-clock time up to now: at a
+        12s block time, 360 blocks = 72 minutes, with 10 more minutes before
+        it to catch late results of the previous epoch."""
+        now = now or datetime.now(UTC)
+        window_start = now - timedelta(seconds=self.AUDIT_EPOCH_LENGTH * 12 + 600)
+        window_end = now + timedelta(seconds=60)
+        challenges = self.repository.list_probe_challenges_since(window_start, window_end)
+        results = self.repository.list_probe_results_since(window_start, window_end)
+        return [
+            {
+                "challenge": {
+                    "challenge_id": c.challenge_id,
+                    "hotkey": c.hotkey,
+                    "node_id": c.node_id,
+                    "kind": c.kind,
+                    "payload": c.payload,
+                    "created_at": c.created_at.isoformat() if c.created_at else None,
+                },
+                "results": [
+                    {
+                        "hotkey": r.hotkey,
+                        "latency_ms": r.latency_ms,
+                        "throughput": r.throughput,
+                        "success": r.success,
+                        "benchmark_signature": r.benchmark_signature,
+                        "proxy_suspected": r.proxy_suspected,
+                        "readiness_failures": r.readiness_failures,
+                        "prompt_sha256": r.prompt_sha256,
+                        "response_sha256": r.response_sha256,
+                        "observed_at": r.observed_at.isoformat() if r.observed_at else None,
+                    }
+                    for r in results
+                    if r.challenge_id == c.challenge_id
+                ],
+            }
+            for c in challenges
+        ]
+
+    def probes_for_epoch(self, epoch_id: str) -> list[dict]:
+        """The epoch's probes, read once: the weights (when they follow the
+        audit) count the same list the audit report publishes."""
+        if epoch_id not in self._epoch_probes:
+            self._epoch_probes[epoch_id] = self._probe_records()
+            for old in list(self._epoch_probes)[:-8]:
+                self._epoch_probes.pop(old, None)
+        return self._epoch_probes[epoch_id]
 
     def capacity_audit_for_epoch(self, epoch_id: str, netuid: int | None = None) -> dict | None:
         """The epoch's capacity audit, read from the chain once: the weights
         (when they follow it) and the audit report share it."""
         if epoch_id not in self._capacity_audits:
-            self._capacity_audits[epoch_id] = self.build_capacity_audit(netuid)
+            self._capacity_audits[epoch_id] = self.build_capacity_audit(netuid, self.probes_for_epoch(epoch_id))
             for old in list(self._capacity_audits)[:-8]:  # the last few epochs are plenty
                 self._capacity_audits.pop(old, None)
                 self._capacity_weights_used.discard(old)
         return self._capacity_audits[epoch_id]
 
     def _capacity_audit_weights(self, epoch_id: str | None, netuid: int | None) -> dict[str, float] | None:
-        """Weights by audited capacity for this publish, or None to keep the
-        scorecards' (no audit this epoch, or nobody has verified capacity)."""
+        """The audit's weights (`incentive`) for this publish, or None to
+        keep the scorecards' (no audit this epoch, or nobody's capacity
+        counts for anything)."""
         audit = self.capacity_audit_for_epoch(epoch_id, netuid) if epoch_id else self.build_capacity_audit(netuid)
-        weights = (audit or {}).get("weights") or {}
+        weights = ((audit or {}).get("incentive") or {}).get("weights") or {}
         if not weights:
             logger.warning("weights by audited capacity are on, but the audit has none: using the scorecards")
             return None
@@ -480,8 +552,9 @@ class ValidatorService:
         window_start = now - timedelta(seconds=window_hint_seconds + 600)
         window_end = now + timedelta(seconds=60)
 
-        challenges = self.repository.list_probe_challenges_since(window_start, window_end)
-        results = self.repository.list_probe_results_since(window_start, window_end)
+        # The probes: the list the epoch's weights counted, if they were
+        # published first (`probes_for_epoch` reads it once).
+        probes = self.probes_for_epoch(epoch_id)
         snapshots = self.repository.list_weight_snapshots_in_block_range(
             netuid, window_start, window_end,
         )
@@ -519,35 +592,7 @@ class ValidatorService:
             "epoch_start_block": start_block,
             "epoch_end_block": end_block,
             "generated_at": now.isoformat(),
-            "probes": [
-                {
-                    "challenge": {
-                        "challenge_id": c.challenge_id,
-                        "hotkey": c.hotkey,
-                        "node_id": c.node_id,
-                        "kind": c.kind,
-                        "payload": c.payload,
-                        "created_at": c.created_at.isoformat() if c.created_at else None,
-                    },
-                    "results": [
-                        {
-                            "hotkey": r.hotkey,
-                            "latency_ms": r.latency_ms,
-                            "throughput": r.throughput,
-                            "success": r.success,
-                            "benchmark_signature": r.benchmark_signature,
-                            "proxy_suspected": r.proxy_suspected,
-                            "readiness_failures": r.readiness_failures,
-                            "prompt_sha256": r.prompt_sha256,
-                            "response_sha256": r.response_sha256,
-                            "observed_at": r.observed_at.isoformat() if r.observed_at else None,
-                        }
-                        for r in results
-                        if r.challenge_id == c.challenge_id
-                    ],
-                }
-                for c in challenges
-            ],
+            "probes": probes,
             "scorecards": scorecard_rows,
             "weight_snapshot": (
                 {
@@ -565,7 +610,13 @@ class ValidatorService:
         # with the rest. Left out when it couldn't be made this epoch.
         capacity_audit = self.capacity_audit_for_epoch(epoch_id, netuid)
         if capacity_audit is not None:
-            capacity_audit = {**capacity_audit, "weights_in_use": epoch_id in self._capacity_weights_used}
+            # `weights_in_use` is of the weights by plain capacity
+            # (`capacity_audit.weights`), which are never set any more: the
+            # weights that can be are `incentive.weights`.
+            capacity_audit = {**capacity_audit, "weights_in_use": False}
+            if isinstance(capacity_audit.get("incentive"), dict):
+                capacity_audit["incentive"] = {
+                    **capacity_audit["incentive"], "in_use": epoch_id in self._capacity_weights_used}
             report_json["capacity_audit"] = capacity_audit
 
         canonical = json.dumps(report_json, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -1495,11 +1546,12 @@ class ValidatorService:
                         pairs.append((hotkey, model_id))
         if not pairs:
             return None
-        # Deterministic round-robin without storing a pointer: hash on
-        # the current minute so we spread probes without thrashing on
-        # restart.
-        idx = (int(datetime.now(UTC).timestamp()) // 60) % len(pairs)
-        hotkey, model_id = pairs[idx]
+        # Round-robin, in a fixed order. (It used to be the current minute
+        # modulo the number of pairs: with a tick every 5 minutes and 5 or
+        # 10 pairs, that probed one pair for ever and the others never.)
+        pairs = sorted(set(pairs))
+        hotkey, model_id = pairs[self._canary_cursor % len(pairs)]
+        self._canary_cursor += 1
         try:
             return self.run_inference_canary(hotkey, model_id)
         except Exception:

@@ -418,6 +418,11 @@ EVIDENCE = {
            OPERATOR: {"rtx4090": 4, "rtx5090": 8}},
     "ct": {FARM_A: {"h100": 20}, FARM_B: {"l40s": 6}},
     "contract_rates": {"h100": 200.0},
+    # What of `od` is on machines that reported in the last 15 minutes: one
+    # of Farmer A's two machines has been silent for three days.
+    "online_od": {FARM_A: {"rtx4090": 8}, FARM_B: {"rtx5090": 8}, FARM_D: {"a4000": 2},
+                  OPERATOR: {"rtx4090": 4, "rtx5090": 8}},
+    "online_known": True,
 }
 
 
@@ -630,6 +635,29 @@ def test_the_evidence_is_the_listed_machines_and_the_active_contracts(repo):
     with session_scope(repo.session_factory) as s:
         s.get(ContractORM, "k8").used_cents = 999_999
     assert capacity_evidence.load_evidence(repo.session_factory, now=NOW)["ct"][FARM_A] == {"h100": 29}
+
+
+def test_online_is_the_machines_that_reported_in_time(repo):
+    """The weights count a GPU on demand only while its machine reports.
+    Listed is the slow rule (30 days, the public report's); online is the
+    fast one (15 minutes by default)."""
+    seed(repo.session_factory)
+    load = capacity_evidence.load_evidence
+    # A shorter limit: exactly at it a machine is online, a second later it is not.
+    at_limit = load(repo.session_factory, now=NOW + timedelta(seconds=300), online_within_seconds=300)
+    assert at_limit["online_od"] == EVIDENCE["online_od"] and at_limit["online_known"] is True
+    # Nothing at all reported in time: that is us having been away, not
+    # every machine at once. It is said, and the listed machines then count.
+    silent = load(repo.session_factory, now=NOW + timedelta(seconds=301), online_within_seconds=300)
+    assert silent["online_od"] == {} and silent["online_known"] is False and silent["od"] == EVIDENCE["od"]
+    # One machine reports again: the others are known to be offline.
+    with session_scope(repo.session_factory) as s:
+        s.get(NodeInventoryORM, "b1").observed_at = NOW + timedelta(seconds=290)
+    one = load(repo.session_factory, now=NOW + timedelta(seconds=301), online_within_seconds=300)
+    assert one["online_od"] == {FARM_B: {"rtx5090": 8}} and one["online_known"] is True
+    # A network with no machines listed has nothing to be unsure about.
+    empty = ValidatorRepository(database_url="sqlite:///:memory:", bootstrap=True)
+    assert load(empty.session_factory, now=NOW)["online_known"] is True
 
 
 def test_listed_means_what_the_network_report_means(repo):
@@ -929,7 +957,8 @@ def test_with_the_flag_off_weights_are_exactly_what_they_were(svc, monkeypatch):
     before = svc.publish_weight_snapshot(netuid=110, epoch_id=EPOCH)
 
     monkeypatch.setattr(settings, "capacity_audit_enabled", True)
-    svc._capacity_audits["110-9626760"] = {"weights": {FARM_A: 1.0}, "miners": [], "block": BLOCK}
+    svc._capacity_audits["110-9626760"] = {"weights": {FARM_A: 1.0}, "miners": [], "block": BLOCK,
+                                           "incentive": {"weights": {FARM_A: 1.0}, "miners": [], "in_use": False}}
     after = svc.publish_weight_snapshot(netuid=110, epoch_id="110-9626760")
 
     assert settings.weights_from_capacity_audit is False
@@ -941,6 +970,7 @@ def test_with_the_flag_off_weights_are_exactly_what_they_were(svc, monkeypatch):
     assert svc._chain.reads == 0 and svc._capacity_weights_used == set()
     out = svc.generate_audit_report(epoch_id="110-9626760", start_block=1, end_block=2, netuid=110)
     assert out.report_json["capacity_audit"]["weights_in_use"] is False
+    assert out.report_json["capacity_audit"]["incentive"]["in_use"] is False
 
 
 def test_with_the_flag_on_weights_follow_the_audit(svc, monkeypatch):
@@ -950,7 +980,11 @@ def test_with_the_flag_on_weights_follow_the_audit(svc, monkeypatch):
     assert [sorted(zip(uids, weights)) for uids, weights in svc._chain.weights] == [
         [(201, SHARE_A), (202, SHARE_B)]]
     out = svc.generate_audit_report(epoch_id=EPOCH, start_block=1, end_block=2, netuid=110)
-    assert out.report_json["capacity_audit"]["weights_in_use"] is True
+    # The weights set are `incentive.weights`. `weights_in_use` is of the
+    # weights by plain capacity, which are never set any more.
+    assert out.report_json["capacity_audit"]["incentive"]["in_use"] is True
+    assert out.report_json["capacity_audit"]["weights_in_use"] is False
+    assert out.report_json["capacity_audit"]["incentive"]["weights"] == snapshot.weights
     assert out.report_json["weight_snapshot"]["weights"] == snapshot.weights
     assert svc._chain.reads == 1  # one reading of the chain for the weights and the report
     # The scorecards are still computed and kept: the audit trail of the old formula goes on.
@@ -965,6 +999,7 @@ def test_with_the_flag_on_and_no_audited_capacity_the_scorecards_stand(svc, monk
     assert set(snapshot.weights) == {OPERATOR} and [uids for uids, _ in svc._chain.weights] == [[155]]
     out = svc.generate_audit_report(epoch_id=EPOCH, start_block=1, end_block=2, netuid=110)
     assert out.report_json["capacity_audit"]["weights_in_use"] is False
+    assert out.report_json["capacity_audit"]["incentive"]["in_use"] is False
     # The chain can't be read: the same.
     svc._chain = FakeChain(fail_read=True)
     snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id="110-9626760")
@@ -1184,3 +1219,262 @@ def test_the_migration_adds_a_nullable_unique_hotkey():
     assert "nullable=True" in source and "unique=True" in source
     column = FarmerORM.__table__.c.hotkey
     assert column.nullable and column.unique
+
+
+# --- the incentive: the weights that follow the audit ----------------------------------------
+#
+# Decided 4 December 2026: most GPUs are under private contract, and those
+# miners are where most revenue comes from, yet a validator has nothing of
+# theirs to probe. One rule for both kinds of miner: verified GPUs at list
+# price; on demand, only on machines that are online, times the share of
+# the epoch's probes the miner passed.
+
+W1, W2, W3, W4, W5 = (_key(f"Wallet{n}") for n in range(1, 6))
+WALLET_UIDS = {W1: 11, W2: 12, W3: 13, W4: 14, W5: 15}
+WALLET_OD = {W1: {"rtx4090": 8, "rtx5090": 8}, W2: {"rtx5090": 8}, W3: {"rtx5090": 8}}
+WALLET_CT = {W4: {"rtx5090": 288}, W5: {"rtx4090": 48}}
+
+
+def _five_wallets(commitments=None, uids=WALLET_UIDS):
+    """The network as it is being restructured: three miners on demand (one
+    with an RTX 4090 and an RTX 5090 machine, two with an RTX 5090 machine
+    each) and two under private contract (288 RTX 5090, 48 RTX 4090)."""
+    said = {W1: "gc1;od=rtx4090:8,rtx5090:8", W2: "gc1;od=rtx5090:8", W3: "gc1;od=rtx5090:8",
+            W4: "gc1;ct=rtx5090:288", W5: "gc1;ct=rtx4090:48", **(commitments or {})}
+    return capacity.audit_capacity(
+        netuid=110, block=BLOCK, audited_at=NOW,
+        commitments={hotkey: {"block": 9_640_000, "fields": _fields(text)} for hotkey, text in said.items()},
+        uids=uids, providers={w: f"Miner {n}" for n, w in enumerate((W1, W2, W3, W4, W5), 1)}, operators=set(),
+        evidence_od=WALLET_OD, evidence_ct=WALLET_CT, prices=PRICES)
+
+
+def _weights(audit=None, **kw):
+    kw.setdefault("online_od", WALLET_OD)
+    return capacity.incentive(audit or _five_wallets(), **kw)
+
+
+def test_contract_miners_earn_by_the_gpus_under_contract():
+    """Everything online, every probe passed: each miner's weight is its GPUs
+    at list price. The two contract miners, who have no machine a validator
+    can probe and got nothing from the scorecards, hold 92% of it."""
+    out = _weights()
+    total = 880 + 560 + 560 + 20160 + 1920
+    assert out["weights"] == {W1: 880 / total, W2: 560 / total, W3: 560 / total, W4: 20160 / total,
+                              W5: 1920 / total}
+    assert sum(out["weights"].values()) == pytest.approx(1.0)
+    assert out["weights"][W4] + out["weights"][W5] == pytest.approx(0.9169, abs=1e-4)
+    assert (out["version"], out["in_use"], out["online_known"]) == (1, False, True)
+    assert out["rules"] == {"on_demand_factor": 1.0, "online_within_seconds": 900}
+    by = {m["hotkey"]: m for m in out["miners"]}
+    assert [m["hotkey"] for m in out["miners"]] == [m["hotkey"] for m in _five_wallets()["miners"]]
+    assert by[W1] == {"hotkey": W1, "uid": 11, "online": {"rtx4090": 8, "rtx5090": 8},
+                      "probes": {"sent": 0, "passed": 0}, "quality": 1.0,
+                      "counted": {"od": {"rtx4090": 8, "rtx5090": 8}, "ct": {}}, "value_cents_per_hour": 880.0}
+    assert by[W4]["counted"] == {"od": {}, "ct": {"rtx5090": 288}} and by[W4]["value_cents_per_hour"] == 20160
+    # With nothing offline and nothing failed, these are the weights by plain capacity.
+    assert out["weights"] == _five_wallets()["weights"]
+
+
+def test_a_machine_that_stopped_reporting_earns_nothing():
+    # Miner 2's only machine is silent, and so is Miner 1's RTX 4090 machine.
+    out = _weights(online_od={W1: {"rtx5090": 8}, W3: {"rtx5090": 8}})
+    by = {m["hotkey"]: m for m in out["miners"]}
+    assert by[W2]["counted"] == {"od": {}, "ct": {}} and by[W2]["value_cents_per_hour"] == 0
+    assert by[W1]["counted"]["od"] == {"rtx5090": 8} and by[W1]["value_cents_per_hour"] == 560
+    total = 560 + 560 + 20160 + 1920
+    assert out["weights"] == {W1: 560 / total, W3: 560 / total, W4: 20160 / total, W5: 1920 / total}
+    # The audit itself is unmoved: the machine is still listed, the verdict still ok.
+    assert {m["hotkey"]: m["verdict"] for m in _five_wallets()["miners"]}[W2] == "ok"
+    # Online beyond what was committed counts for nothing more.
+    audit = _five_wallets({W2: "gc1;od=rtx5090:4"})
+    assert {m["hotkey"]: m for m in _weights(audit)["miners"]}[W2]["counted"]["od"] == {"rtx5090": 4}
+
+
+def test_when_nothing_reported_it_is_our_outage_and_nobody_loses_weight():
+    out = _weights(online_od={}, online_known=False)
+    assert out["online_known"] is False and out["weights"] == _weights()["weights"]
+    assert {m["hotkey"]: m["online"] for m in out["miners"]}[W1] == {"rtx4090": 8, "rtx5090": 8}
+
+
+def test_failed_probes_take_their_share_of_on_demand_weight_away():
+    # Miner 1 passed 9 of its 10 probes; Miner 2 none of 4; Miner 3 was not probed.
+    out = _weights(probes={W1: {"sent": 10, "passed": 9}, W2: {"sent": 4, "passed": 0},
+                           W4: {"sent": 3, "passed": 0}})
+    by = {m["hotkey"]: m for m in out["miners"]}
+    assert (by[W1]["quality"], by[W1]["value_cents_per_hour"]) == (0.9, 880 * 0.9)
+    assert (by[W2]["quality"], by[W2]["value_cents_per_hour"]) == (0.0, 0.0) and W2 not in out["weights"]
+    assert (by[W3]["quality"], by[W3]["probes"]) == (1.0, {"sent": 0, "passed": 0})   # probes only take away
+    # A contract miner has nothing to probe: its GPUs count as they are.
+    assert by[W4]["value_cents_per_hour"] == 20160
+    total = 880 * 0.9 + 560 + 20160 + 1920
+    assert out["weights"][W1] == 880 * 0.9 / total and out["weights"][W4] == 20160 / total
+
+
+def test_the_owner_can_make_a_gpu_on_demand_count_for_more_or_less():
+    double = _weights(on_demand_factor=2)
+    total = 2 * (880 + 560 + 560) + 20160 + 1920
+    assert double["weights"][W1] == 1760 / total and double["weights"][W4] == 20160 / total
+    assert double["rules"]["on_demand_factor"] == 2.0
+    none = _weights(on_demand_factor=0)
+    assert none["weights"] == {W4: 20160 / 22080, W5: 1920 / 22080}
+
+
+def test_only_registered_miners_with_something_counted_have_weight():
+    # Miner 5's hotkey isn't registered yet: it is in the list, with no weight.
+    out = _weights(_five_wallets(uids={w: u for w, u in WALLET_UIDS.items() if w != W5}))
+    by = {m["hotkey"]: m for m in out["miners"]}
+    assert by[W5]["uid"] is None and by[W5]["value_cents_per_hour"] == 1920 and W5 not in out["weights"]
+    assert sum(out["weights"].values()) == pytest.approx(1.0)
+    # A contract miner that commits more than the contracts on file say: only what is on file counts.
+    over = _weights(_five_wallets({W4: "gc1;ct=rtx5090:500"}))
+    assert {m["hotkey"]: m for m in over["miners"]}[W4]["counted"]["ct"] == {"rtx5090": 288}
+    # Nobody committed: nothing to count, no weights (the scorecards then stand).
+    nobody = capacity.audit_capacity(netuid=110, block=BLOCK, audited_at=NOW, commitments={}, uids=WALLET_UIDS,
+                                     providers={W1: "Miner 1"}, operators=set(), evidence_od=WALLET_OD,
+                                     evidence_ct=WALLET_CT, prices=PRICES)
+    assert capacity.incentive(nobody, online_od=WALLET_OD)["weights"] == {}
+
+
+def _probe(hotkey, *, success=True, kind="inference_verification", results=None, challenge_id="c"):
+    answer = {"hotkey": hotkey, "success": success, "latency_ms": 300.0}
+    return {"challenge": {"challenge_id": challenge_id, "hotkey": hotkey, "node_id": "n", "kind": kind},
+            "results": [answer] if results is None else results}
+
+
+def test_probes_are_counted_from_the_reports_own_list():
+    probes = [
+        _probe(W1), _probe(W1), _probe(W1, success=False),
+        _probe(W2, success=False),
+        _probe(W3, kind="latency"),                                   # not the validator's canary
+        _probe(W3, results=[]),                                       # asked, never answered: not counted
+        _probe(W3, results=[{"hotkey": W1, "success": True}]),        # an answer for somebody else
+        _probe(W3, results=[{"hotkey": W3, "success": False}, {"hotkey": W3, "success": True}]),   # the first one
+        _probe(W3, results=[{"hotkey": W3, "success": "yes"}]),       # only `true` is a pass
+        {"challenge": None, "results": []}, "junk",
+    ]
+    assert capacity.probe_counts(probes) == {W1: {"sent": 3, "passed": 2}, W2: {"sent": 1, "passed": 0},
+                                             W3: {"sent": 2, "passed": 0}}
+    assert capacity.probe_counts(None) == {} and capacity.probe_counts([]) == {}
+
+
+def test_the_auditor_counts_probes_the_same(auditor):
+    probes = [_probe(W1), _probe(W1, success=False), _probe(W2, kind="latency"), _probe(W3, results=[]),
+              _probe(W3, results=[{"hotkey": W3, "success": False}, {"hotkey": W3, "success": True}]), "junk"]
+    assert auditor.capacity.probe_counts(probes) == capacity.probe_counts(probes)
+    assert auditor.capacity.PROBE_KIND == capacity.PROBE_KIND
+    assert auditor.capacity.probe_counts("junk") == {}
+
+
+def _reports_now(svc, *node_ids):
+    """These machines reported just now (the seed's last report is days ago)."""
+    with session_scope(svc.repository.session_factory) as s:
+        for node_id in node_ids:
+            s.get(NodeInventoryORM, node_id).observed_at = datetime.now(UTC)
+
+
+def _canary(svc, hotkey, *, success, challenge_id):
+    from greencompute_protocol import ProbeChallenge
+
+    svc.repository.save_challenge(ProbeChallenge(challenge_id=challenge_id, hotkey=hotkey, node_id="n",
+                                                 kind="inference_verification", payload={"model_id": "m"}))
+    svc.repository.add_result(ProbeResult(challenge_id=challenge_id, hotkey=hotkey, node_id="n", latency_ms=300.0,
+                                          throughput=40.0, success=success))
+
+
+def test_the_weights_count_what_the_report_publishes_and_the_auditor_recomputes_them(svc, auditor, monkeypatch):
+    """Flag on. Farmer A has one machine online of its two and passed 3 of
+    its 4 probes; Farmer B's machine is online. The weights set on chain
+    are the report's `incentive.weights`, the probes they counted are the
+    report's own list, and the independent auditor, from the report alone,
+    arrives at the same weights."""
+    monkeypatch.setattr(validator_services.validator_settings, "weights_from_capacity_audit", True)
+    _reports_now(svc, "a1", "b1")
+    for n, passed in enumerate((True, True, True, False)):
+        _canary(svc, FARM_A, success=passed, challenge_id=f"probe-a{n}")
+    _canary(svc, FARM_B, success=True, challenge_id="probe-b0")
+
+    snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id=EPOCH)
+    # A probe that lands after the weights were set is the next epoch's.
+    _canary(svc, FARM_A, success=False, challenge_id="probe-late")
+    out = svc.generate_audit_report(epoch_id=EPOCH, start_block=9_626_040, end_block=9_626_400, netuid=110)
+    audit = out.report_json["capacity_audit"]
+    incentive = audit["incentive"]
+
+    # Farmer A: 8 RTX 4090 online at 40, three probes of four; its 20 H100 under contract at 200.
+    # Farmer B: 8 RTX 5090 online at 70. (Its L40S contract has no price: it counts for 0.)
+    value_a, value_b = 8 * 40 * 0.75 + 20 * 200, 8 * 70
+    assert snapshot.weights == incentive["weights"] == {FARM_A: value_a / (value_a + value_b),
+                                                         FARM_B: value_b / (value_a + value_b)}
+    assert [sorted(zip(uids, weights)) for uids, weights in svc._chain.weights] == [
+        sorted(((201, snapshot.weights[FARM_A]), (202, snapshot.weights[FARM_B])))]
+    assert incentive["in_use"] is True and incentive["online_known"] is True and audit["weights_in_use"] is False
+    by = {m["hotkey"]: m for m in incentive["miners"]}
+    assert by[FARM_A]["probes"] == {"sent": 4, "passed": 3} and by[FARM_A]["online"] == {"rtx4090": 8}
+    assert by[FARM_A]["counted"] == {"od": {"rtx4090": 8}, "ct": {"h100": 20}}
+    assert by[OPERATOR]["online"] == {} and by[OPERATOR]["value_cents_per_hour"] == 0
+    assert [p["challenge"]["challenge_id"] for p in out.report_json["probes"]] == [
+        "probe-a0", "probe-a1", "probe-a2", "probe-a3", "probe-b0"]
+    # The weights by plain capacity are still there, as they always were, for auditors that read only those.
+    assert audit["weights"] == {FARM_A: SHARE_A, FARM_B: SHARE_B}
+
+    check = _auditors_verdict(auditor, out.report_json, COMMITMENTS, svc._chain.anchors[-1])
+    assert check.problems == [] and check.incentive_present and check.incentive_in_use
+    assert check.incentive_weights == snapshot.weights and check.weights_in_use is False
+
+    def tampered(change):
+        report_json = json.loads(json.dumps(out.report_json))
+        change(report_json)
+        return _auditors_verdict(auditor, report_json, COMMITMENTS, svc._chain.anchors[-1]).problems
+
+    def stated(report_json, hotkey):
+        return next(m for m in report_json["capacity_audit"]["incentive"]["miners"] if m["hotkey"] == hotkey)
+
+    for name, change in {
+        "a probe result flipped": lambda r: r["probes"][3]["results"][0].update(success=True),
+        "a failed probe left out": lambda r: r["probes"].pop(3),
+        "a better quality": lambda r: stated(r, FARM_A).update(quality=1.0),
+        "more GPUs online than listed": lambda r: stated(r, FARM_B)["online"].update(rtx5090=12),
+        "an offline machine counted": lambda r: stated(r, FARM_A)["counted"]["od"].update(rtx4090=16),
+        "a rounded weight": lambda r: r["capacity_audit"]["incentive"]["weights"].update(
+            {FARM_A: round(snapshot.weights[FARM_A], 6)}),
+        "a miner left out": lambda r: r["capacity_audit"]["incentive"]["miners"].pop(),
+        "another factor than the one stated": lambda r: stated(r, FARM_B).update(value_cents_per_hour=1120),
+        "a version it doesn't know": lambda r: r["capacity_audit"]["incentive"].update(version=2),
+        "no word on whether it is in use": lambda r: r["capacity_audit"]["incentive"].pop("in_use"),
+    }.items():
+        assert tampered(change), name
+    # The factor is part of the report: with another one stated, other values follow.
+    assert tampered(lambda r: r["capacity_audit"]["incentive"]["rules"].update(on_demand_factor=2))
+
+
+def test_with_the_flag_off_the_incentive_is_a_dry_run(svc, auditor):
+    _reports_now(svc, "a1", "a2", "b1")
+    snapshot = svc.publish_weight_snapshot(netuid=110, epoch_id=EPOCH)
+    out = svc.generate_audit_report(epoch_id=EPOCH, start_block=9_626_040, end_block=9_626_400, netuid=110)
+    incentive = out.report_json["capacity_audit"]["incentive"]
+    assert set(snapshot.weights) == {OPERATOR} and [uids for uids, _ in svc._chain.weights] == [[155]]
+    assert incentive["in_use"] is False and incentive["weights"] == {FARM_A: SHARE_A, FARM_B: SHARE_B}
+    check = _auditors_verdict(auditor, out.report_json, COMMITMENTS, svc._chain.anchors[-1])
+    assert check.problems == [] and check.incentive_present and not check.incentive_in_use
+    # A report from before this section is checked exactly as before.
+    older = json.loads(json.dumps(out.report_json))
+    del older["capacity_audit"]["incentive"]
+    check = _auditors_verdict(auditor, older, COMMITMENTS, svc._chain.anchors[-1])
+    assert check.problems == [] and not check.incentive_present and check.incentive_weights == {}
+
+
+def test_every_miner_and_model_gets_its_turn_at_the_canary(svc, monkeypatch):
+    """It used to pick by the current minute modulo the number of pairs:
+    with a tick every 5 minutes and 5 pairs, one pair was probed for ever."""
+    from greencompute_protocol import FluxState
+
+    pairs = [(W1, "a"), (W1, "b"), (W2, "a"), (W3, "a"), (W3, "b")]
+    for hotkey in (W1, W2, W3):
+        svc._flux_states[(hotkey, "n")] = FluxState(
+            hotkey=hotkey, node_id="n", total_gpus=8,
+            inference_assignments={model: [0] for h, model in pairs if h == hotkey} | {"idle": []})
+    asked = []
+    monkeypatch.setattr(svc, "run_inference_canary", lambda hotkey, model_id: asked.append((hotkey, model_id)))
+    for _ in range(10):
+        svc.run_attestation_tick()
+    assert asked == sorted(pairs) * 2

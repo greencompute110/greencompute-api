@@ -58,7 +58,7 @@ def listed_within_days(session) -> int:
 
 def listed_machines(session, *, now: datetime | None = None) -> list[dict]:
     """The machines the network report lists: {node_id, hotkey, gpu_model,
-    gpu_count, farmer_id}."""
+    gpu_count, farmer_id, observed_at (when it last reported)}."""
     now = now or datetime.now(UTC)
     within = timedelta(days=listed_within_days(session))
     owners = {r.node_id: r for r in session.scalars(select(NodeFarmerORM)).all()}
@@ -78,6 +78,7 @@ def listed_machines(session, *, now: datetime | None = None) -> list[dict]:
             "gpu_model": gpu_key(payload.get("gpu_model")),
             "gpu_count": int(payload.get("gpu_count") or 0),
             "farmer_id": owner.farmer_id if owner is not None else None,
+            "observed_at": seen,
         })
     out.sort(key=lambda m: m["node_id"])
     return out
@@ -89,14 +90,21 @@ def _add(into: dict[str, dict[str, int]], hotkey: str, model: str, count: int) -
         by_model[model] = by_model.get(model, 0) + count
 
 
-def load_evidence(session_factory, *, now: datetime | None = None, whitelist_enabled: bool = True) -> dict:
-    """Everything `audit_capacity` needs from the database:
+def load_evidence(session_factory, *, now: datetime | None = None, whitelist_enabled: bool = True,
+                  online_within_seconds: float = 900.0) -> dict:
+    """Everything `audit_capacity` and `incentive` need from the database:
     `{"providers": {hotkey: public label}, "operators": {hotkey},
       "od": {hotkey: {model: GPUs}}, "ct": {hotkey: {model: GPUs}},
-      "contract_rates": {model: cents per GPU-hour}}`.
+      "contract_rates": {model: cents per GPU-hour},
+      "online_od": {hotkey: {model: GPUs}}, "online_known": bool}`.
     A contract rate is what the active contracts for a model pay, all of
     them together (their monthly value over their GPUs and the hours in a
-    month): the audit has one price per model, whoever the provider is."""
+    month): the audit has one price per model, whoever the provider is.
+    `online_od` is the part of `od` on machines that reported within
+    `online_within_seconds`: the weights count those alone. `online_known`
+    is false when machines are listed and not one of them reported in that
+    time, which is the control plane having been away, not every machine
+    at once."""
     now = now or datetime.now(UTC)
     today = now.astimezone(UTC).date()
     with session_scope(session_factory) as session:
@@ -106,6 +114,9 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
         whitelist = {h for h in session.scalars(select(MinerWhitelistORM.hotkey)).all()}
 
         od: dict[str, dict[str, int]] = {}
+        online_od: dict[str, dict[str, int]] = {}
+        fresh = timedelta(seconds=online_within_seconds)
+        listed = any_online = False
         operators: set[str] = set()
         for machine in listed_machines(session, now=now):
             owner = hotkey_of.get(machine["farmer_id"])
@@ -117,6 +128,10 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
                 owner = machine["hotkey"]
                 operators.add(owner)
             _add(od, owner, machine["gpu_model"], machine["gpu_count"])
+            listed = True
+            if now - machine["observed_at"] <= fresh:
+                any_online = True
+                _add(online_od, owner, machine["gpu_model"], machine["gpu_count"])
 
         ct: dict[str, dict[str, int]] = {}
         monthly: dict[str, list[int]] = {}  # model -> [cents a month, GPUs] of contracts that say their value
@@ -131,4 +146,5 @@ def load_evidence(session_factory, *, now: datetime | None = None, whitelist_ena
                 totals[0] += int(row.monthly_cents)
                 totals[1] += int(row.gpu_count)
     contract_rates = {model: cents / gpus / HOURS_PER_MONTH for model, (cents, gpus) in monthly.items() if gpus > 0}
-    return {"providers": providers, "operators": operators, "od": od, "ct": ct, "contract_rates": contract_rates}
+    return {"providers": providers, "operators": operators, "od": od, "ct": ct, "contract_rates": contract_rates,
+            "online_od": online_od, "online_known": any_online or not listed}
