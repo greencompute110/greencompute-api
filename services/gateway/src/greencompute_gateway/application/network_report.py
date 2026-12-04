@@ -118,6 +118,7 @@ from greencompute_persistence.orm import (
     GammaSpendORM,
     KeyValueStateORM,
     LedgerEntryORM,
+    MinerWhitelistORM,
     NodeFarmerORM,
     NodeInventoryORM,
     TreasuryBuybackORM,
@@ -1836,7 +1837,14 @@ def latest_capacity_audit(session_factory, *, scan: int = 3) -> dict | None:
     return None
 
 
-def _on_chain(latest: dict | None) -> dict | None:
+def _whitelisted(session_factory) -> set[str]:
+    """The miner hotkeys the validator accepts machines from (public at
+    GET /validator/v1/whitelisted-miners)."""
+    with session_scope(session_factory) as session:
+        return set(session.scalars(select(MinerWhitelistORM.hotkey)).all())
+
+
+def _on_chain(latest: dict | None, whitelisted: set[str] | frozenset = frozenset()) -> dict | None:
     """What the public report says of it, once a miner has written a
     commitment: per miner the provider's label, its hotkey and uid, what it
     committed, what of that is verified, and the verdict. What a miner wrote
@@ -1867,6 +1875,7 @@ def _on_chain(latest: dict | None) -> dict | None:
             "verified": m.get("verified") or {"od": {}, "ct": {}},
             "verdict": m.get("verdict"),
             "commitment_block": (m.get("commitment") or {}).get("block"),
+            "whitelisted": m.get("hotkey") in whitelisted,
         } for m in miners],
     }
 
@@ -1950,7 +1959,7 @@ def build(session_factory, *, admin: bool = False, now: datetime | None = None) 
         if capacity_audit:
             out["capacity_audit"] = capacity_audit
     else:
-        on_chain = _on_chain(capacity_audit)
+        on_chain = _on_chain(capacity_audit, _whitelisted(session_factory))
         if on_chain:
             out["on_chain"] = on_chain
     if admin:

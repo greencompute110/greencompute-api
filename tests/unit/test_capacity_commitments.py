@@ -1199,6 +1199,9 @@ def test_the_public_report_shows_what_is_on_chain_and_the_verdicts(repo, monkeyp
     _store(sf, 9_626_400, _audit(evidence=as_published))
     _store(sf, 9_626_760, None)                      # a later epoch with no audit: the last one stands
     _store(sf, 9_999_000, _audit(commitments={}), netuid=16)   # another subnet's is not ours
+    # Farmer A's hotkey is on the validator's whitelist; the others are not.
+    from greencompute_validator.infrastructure.repository import MinerWhitelistEntry
+    repo.add_whitelist_entry(MinerWhitelistEntry(hotkey=FARM_A, label="staff only", approved_at=NOW))
     built = report.build(sf, now=NOW)
     public = report.capacity_part(built, settings)
     on_chain = public["on_chain"]
@@ -1211,7 +1214,8 @@ def test_the_public_report_shows_what_is_on_chain_and_the_verdicts(repo, monkeyp
         "provider": "Farmer A", "hotkey": FARM_A, "uid": 201,
         "committed": {"od": {"rtx4090": 16}, "ct": {"h100": 20}},
         "verified": {"od": {"rtx4090": 16}, "ct": {"h100": 20}},
-        "verdict": "ok", "commitment_block": 9_620_000}
+        "verdict": "ok", "commitment_block": 9_620_000, "whitelisted": True}
+    assert miners[FARM_B]["whitelisted"] is False and miners[OPERATOR]["whitelisted"] is True  # seeded
     assert (miners[FARM_B]["verdict"], miners[FARM_B]["committed"]["od"], miners[FARM_B]["verified"]["od"]) == (
         "over", {"rtx5090": 12}, {"rtx5090": 8})
     assert (miners[OPERATOR]["verdict"], miners[OPERATOR]["commitment_block"], miners[OPERATOR]["provider"]) == (
@@ -1221,10 +1225,11 @@ def test_the_public_report_shows_what_is_on_chain_and_the_verdicts(repo, monkeyp
     # Only what the chain and the audit say: never the evidence (our machines and contracts), a
     # provider's name, a value or a weight. The operator's 12 GPUs are evidence, and are not there.
     text = json.dumps(on_chain)
-    for private in ("evidence", "Acme", "Borealis", "value_cents", "share", "weights", '"over":', "raw"):
+    for private in ("evidence", "Acme", "Borealis", "value_cents", "share", "weights", '"over":', "raw",
+                    "staff only"):
         assert private not in text, private
     assert set(miners[OPERATOR]) == {"provider", "hotkey", "uid", "committed", "verified", "verdict",
-                                     "commitment_block"}
+                                     "commitment_block", "whitelisted"}
     # The committed numbers are exact whatever the GPU numbers elsewhere are (bands, here).
     assert built["gpus"]["detail"] == "bands"
     # The revenue page has none of it.
