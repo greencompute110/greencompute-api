@@ -390,6 +390,12 @@ def test_the_public_report_stops_at_the_last_completed_period(env):
     daily = report.build(env.sf, now=NOW)["revenue"]
     assert (daily["through"], daily["total_usd"], daily["next_figures_on"], daily["public_through"]) == (
         "2026-11-23", "80.21", "2026-11-25", "day")
+    # "now": everything to date, today included, the same totals staff see.
+    report.update_settings(env.sf, {"public_through": "now"})
+    live = report.build(env.sf, now=NOW)["revenue"]
+    staff = report.build(env.sf, admin=True, now=NOW)["revenue"]
+    assert (live["through"], live["total_usd"], live["next_figures_on"], live["public_through"]) == (
+        NOW.date().isoformat(), staff["total_usd"], None, "now")
     # "period": nothing of the quarter in progress is public; it all shows once it has ended.
     report.update_settings(env.sf, {"public_through": "period"})
     public = report.build(env.sf, now=NOW)

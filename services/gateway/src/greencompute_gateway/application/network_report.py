@@ -183,7 +183,7 @@ MAX_PERIODS = {"week": 26, "month": 24, "quarter": 12}
 # years of them at most), so that the rows add up to the total.
 ALL_TIME_PERIODS = {"week": 520, "month": 120, "quarter": 40}
 GPU_DETAILS = ("bands", "exact")
-PUBLIC_THROUGH = ("week", "day", "period")
+PUBLIC_THROUGH = ("week", "day", "period", "now")
 BASES = {
     "paid": "What customers paid: gamma, contract, card and crypto payments, without bonuses, less card "
             "chargebacks.",
@@ -1380,6 +1380,8 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
             "day": (today, today + timedelta(days=1)),
             "week": (_period_start(today, "week"), _period_start(today, "week") + timedelta(days=7)),
             "period": (current, _period_next(current, period)),
+            # Everything to date, today included: the same totals staff see.
+            "now": (today + timedelta(days=1), None),
         }[settings["public_through"]]
         until = datetime.combine(stop, datetime.min.time(), tzinfo=UTC)
     else:
