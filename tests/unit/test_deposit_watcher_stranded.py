@@ -1,7 +1,6 @@
 """A deposit watcher left behind further than its RPC serves logs for (Base's
-public RPC keeps ~5.5 hours) used to retry the same range forever: the Base
-watcher sat stuck for five days after the 2026-10-14 outage. It now skips the
-range only when the deposit addresses provably received nothing in it, and
+public RPC keeps ~5.5 hours) used to retry the same range forever. It now
+skips the range only when the deposit addresses provably received nothing in it, and
 the billing monitor reports a watcher that has stopped moving."""
 import urllib.error
 from datetime import UTC, datetime, timedelta

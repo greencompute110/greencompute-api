@@ -59,8 +59,7 @@ class InferenceRequestRejectedError(InferenceUpstreamError):
     """The model server refused the request itself, with a 4xx: empty
     `messages`, more tokens than its context, tools it wasn't started for.
     The caller's fault, so it goes back to them with the reason; it is never
-    counted against the model (three of these used to mark a shared model
-    FAILED for everyone) and never billed."""
+    counted against the model's health and never billed."""
 
 
 #: 4xx answers that are NOT the request's fault: the gateway's own key to the
@@ -193,19 +192,18 @@ def _transport_error(exc: BaseException, deployment_id: str | None) -> Inference
 #: agent frameworks send, ever failed.
 #:
 #: Deliberately per-model rather than a global bump: /v1/chat/completions is a sync
-#: endpoint served from the anyio threadpool (40 threads), and K3 admits 32
-#: concurrent requests. A blanket 600s would let K3 alone pin 32 of those threads
-#: for ten minutes and starve every other model, so the long timeout is scoped to
-#: the models that need it. Keys are matched with the same normalisation as
+#: endpoint served from the anyio threadpool (40 threads), and a long-context
+#: model admits many concurrent requests. A blanket 600s would let one model pin
+#: many of those threads for ten minutes and starve every other model, so the long
+#: timeout is scoped to the models that need it. Keys are matched with the same normalisation as
 #: billing, so "moonshotai/Kimi-K3" and "kimi-k3" behave identically.
-#: 1800s, not 600s, because K3 now serves up to 115k-token prompts. Prefill on a
-#: ~104k prompt alone ran past 340s across 9 pipeline stages before generation
-#: starts, so 600s would cut off exactly the long-context requests the larger
-#: max_model_len exists to serve. Bounded blast radius: K3 admits 8 concurrent
-#: requests, so at worst 8 of the ~40 threadpool threads are held.
+#: 1800s, not 600s, because K3 serves prompts of over 100k tokens. Prefill on a
+#: ~104k prompt alone can take minutes before generation starts, so 600s would cut
+#: off exactly the long-context requests the larger max_model_len exists to serve.
+#: The blast radius is bounded by the model's own concurrency limit.
 MODEL_UPSTREAM_TIMEOUT_SECONDS: dict[str, float] = {
     "kimi-k3": 1800.0,
-    # A 1M-token prefill measured ~1476s to first token, so the ceiling has to
+    # A 1M-token prefill can take ~25 minutes to first token, so the ceiling has to
     # clear that with room for generation on top.
     "k3-coder": 3600.0,
 }

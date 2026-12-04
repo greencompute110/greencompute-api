@@ -4,7 +4,7 @@ A non-streamed completion holds a thread for as long as the model
 generates (two minutes, or half an hour for the largest reasoning models).
 Every sync route used to share AnyIO's one pool of 40 threads, so one
 account sending ~40 long requests (a few dollars of balance) pinned them all
-and every customer's /v1 and /platform calls queued behind it (review H3).
+and every customer's /v1 and /platform calls queued behind it.
 Now:
 
 - /v1 completions run on their own threads (`run_v1`, `v1_stream`), so they
@@ -162,7 +162,7 @@ class ClosingStreamingResponse(StreamingResponse):
     including when the caller hung up. Starlette leaves an unfinished body
     iterator to the garbage collector, and one caught in a reference cycle
     (an exception's traceback holds it) kept its in-flight slot, its node
-    connection and its billing waiting for minutes to hours (review H1)."""
+    connection and its billing waiting for minutes to hours."""
 
     async def __call__(self, scope, receive, send) -> None:
         try:

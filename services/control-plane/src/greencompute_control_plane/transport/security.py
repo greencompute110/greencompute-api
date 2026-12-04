@@ -65,6 +65,16 @@ def require_miner_request(
     registration_secret: str | None = None,
     x_miner_auth_mode: str | None = None,
 ) -> None:
+    """Check a /miner/v1/* request: the hotkey's signature, then (when
+    whitelist_enabled) the whitelist.
+
+    Miner access is permissioned: with whitelist_enabled on (the default),
+    only hotkeys the subnet operator adds (validator POST
+    /validator/v1/whitelist) may call /miner/v1/*, so only machines they
+    report enter node_inventory, the on-demand evidence the capacity audit
+    reads. What each miner committed and what was verified is published per
+    epoch at GET /validator/v1/capacity-audit.
+    """
     if not isinstance(x_miner_hotkey, str):
         x_miner_hotkey = None
     if not x_miner_hotkey:
@@ -109,7 +119,8 @@ def require_miner_request(
     )
 
     if auth_mode == "hotkey":
-        # Ed25519 verification — no shared secret needed
+        # sr25519 signature by the miner hotkey (substrateinterface Keypair
+        # default) over the raw body, nonce and timestamp; no shared secret.
         result = verify_payload_hotkey(signed, payload_bytes, replay_store)
     else:
         # HMAC verification — needs shared secret from DB or registration

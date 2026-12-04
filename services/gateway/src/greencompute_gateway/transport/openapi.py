@@ -1,6 +1,4 @@
-"""/openapi.json as clients should read it (external review, Nov 2026: it
-declared no auth scheme, so every route looked public, and documented only
-200/201/422).
+"""/openapi.json as clients should read it.
 
 On top of what FastAPI generates:
 
@@ -119,6 +117,9 @@ EXTRA_STATUSES: dict[tuple[str, str], tuple[int, ...]] = {
     ("post", "/platform/auth/wallet/verify"): (400, 401, 403, 429, 503),
     ("post", "/platform/sales/inquiries"): (429,),
     ("post", "/platform/sales/bare-metal-inquiries"): (429,),
+    ("get", "/platform/report"): (404,),
+    ("get", "/platform/revenue"): (404,),
+    ("get", "/gamma/balance"): (400, 401),
 }
 
 _RATE_HEADERS = {

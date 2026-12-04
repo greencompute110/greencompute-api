@@ -1,8 +1,7 @@
 """Credit watch: the forecast behind "your credit lasts about N hours", the
 low-credit emails (once under 24 h, once under 2 h, re-armed by a top-up), and
 auto-resume of pods flagged resume_on_topup once the balance covers an hour
-again. External API user, Oct 2026: "suspended cards sit idle until someone
-notices".
+again.
 """
 from datetime import UTC, datetime, timedelta
 
@@ -597,10 +596,10 @@ def test_the_auto_resume_sweep_leaves_keep_n_running_fleet_members_to_their_flee
 
     gw, cp, billing = world
     _set_balance(billing, "ann", 10_000)
-    member = _paused_at_cap(cp, "ann", "rig-01", resume_on_topup=True, when=NOW)
+    member = _paused_at_cap(cp, "ann", "job-01", resume_on_topup=True, when=NOW)
     loose = _paused_at_cap(cp, "ann", "solo", resume_on_topup=True, when=NOW + timedelta(seconds=1))
     with session_scope(billing.session_factory) as s:
-        s.add(FleetORM(fleet_id="f1", owner_user_id="ann", workload_id=member.workload_id, name_prefix="rig",
+        s.add(FleetORM(fleet_id="f1", owner_user_id="ann", workload_id=member.workload_id, name_prefix="job",
                        target=1, replace=True, state="active"))
         s.add(FleetMemberORM(deployment_id=member.deployment_id, fleet_id="f1", slot=1, created_at=NOW))
     assert cw.auto_resume_once(now=NOW, service=gw, billing_repo=billing, notify=Mail()) == [loose.deployment_id]
@@ -611,9 +610,9 @@ def test_with_the_fleet_loop_off_the_sweep_resumes_fleet_members_too(world, resu
 
     gw, cp, billing = world
     _set_balance(billing, "ann", 10_000)
-    member = _paused_at_cap(cp, "ann", "rig-01", resume_on_topup=True, when=NOW)
+    member = _paused_at_cap(cp, "ann", "job-01", resume_on_topup=True, when=NOW)
     with session_scope(billing.session_factory) as s:
-        s.add(FleetORM(fleet_id="f1", owner_user_id="ann", workload_id=member.workload_id, name_prefix="rig",
+        s.add(FleetORM(fleet_id="f1", owner_user_id="ann", workload_id=member.workload_id, name_prefix="job",
                        target=1, replace=True, state="active"))
         s.add(FleetMemberORM(deployment_id=member.deployment_id, fleet_id="f1", slot=1, created_at=NOW))
     monkeypatch.setenv("GREENCOMPUTE_FLEETS_ENABLED", "false")

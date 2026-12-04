@@ -1,7 +1,7 @@
 """The production app (main.app: its real middleware stack) under a real
 uvicorn, in front of a stand-in node: whatever way a /v1 request ends, its
 per-account in-flight slot is given back at once, what was served is billed
-and the node's connection is closed (review round 2, H1). Under the old
+and the node's connection is closed. Under the old
 BaseHTTPMiddleware a caller hanging up mid-stream left all of that waiting
 for the garbage collector: eight hang-ups locked an account out for hours."""
 from __future__ import annotations

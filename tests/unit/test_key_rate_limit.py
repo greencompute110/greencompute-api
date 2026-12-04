@@ -1,8 +1,7 @@
-"""A per-key request rate on every authenticated /platform route and /mcp
-(external review, Nov 2026: 80 requests in 1.7 s all got 200, no 429, no
-X-RateLimit headers). A token bucket per API key, never per IP (every client
-comes from the host's one NAT address), in memory (no database round-trip),
-admin keys exempt. Requests go through the real ASGI app (middleware and all)."""
+"""A per-key request rate on every authenticated /platform route and /mcp.
+A token bucket per API key, never per IP (every client comes from the host's
+one NAT address), in memory (no database round-trip), admin keys exempt.
+Requests go through the real ASGI app (middleware and all)."""
 import pytest
 from fastapi.testclient import TestClient
 

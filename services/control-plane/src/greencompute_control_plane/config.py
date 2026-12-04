@@ -26,8 +26,8 @@ class Settings(BaseModel):
     default_lease_ttl_seconds: int = Field(default=3600, ge=1)
     miner_heartbeat_timeout_seconds: int = Field(default=120, ge=1)
     # Generous so a HEALTHY box that briefly stops posting (e.g. a slow
-    # node-agent restart/pip-install) is never treated as dead. ORCH-M4 requeues
-    # a deployment when its per-node inventory is stale beyond this — keep it well
+    # node-agent restart/pip-install) is never treated as dead. A deployment is
+    # requeued when its per-node inventory is stale beyond this — keep it well
     # above the capacity-post interval to avoid flapping a live tenant.
     node_inventory_timeout_seconds: int = Field(default=900, ge=1)
     server_observed_timeout_seconds: int = Field(default=300, ge=1)
@@ -70,13 +70,18 @@ class Settings(BaseModel):
     # When true, all /miner/v1/* endpoints enforce whitelist membership after
     # signature verification. Kept aligned with validator's whitelist_enabled
     # so both services share the same gate.
+    # Miner access is permissioned: with this on (the default), only hotkeys
+    # the subnet operator adds (validator POST /validator/v1/whitelist) may
+    # call /miner/v1/*, so only machines they report enter node_inventory, the
+    # on-demand evidence the capacity audit reads. What each miner committed
+    # and what was verified is published per epoch at
+    # GET /validator/v1/capacity-audit.
     whitelist_enabled: bool = True
     # A miner signs its requests with its hotkey (X-Miner-Auth-Mode: hotkey).
     # Signing with a shared secret is for local development only and is OFF
     # unless this is set: the secret is one the miner chose at registration,
-    # and on 1 December 2026 the operator miner's was the example from the
-    # docs, so anyone who guessed it could act as that miner (it re-pointed
-    # both catalog models at a third party's address).
+    # so anyone who learns or guesses it can act as that miner. A hotkey
+    # signature needs the hotkey's private key.
     miner_hmac_auth_enabled: bool = False
 
     # --- Credit-exhaustion pod lifecycle (opt-in "save my pod") ------------

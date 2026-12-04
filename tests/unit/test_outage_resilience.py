@@ -1,9 +1,6 @@
-"""Running rentals survive network blips. Twice (2026-10-14: the control plane
-lost its network; 2026-10-16: the GPU boxes did) a short silence made the
-control plane requeue every running pod, fail them all ("no compatible miner
-capacity"), and the node agent then removed the containers. Now a running pod
-is never moved, billing pauses while its box is silent, model replicas wait
-out a grace period, and nothing is touched when every box is silent at once."""
+"""Running rentals survive network blips: a running pod is never moved,
+billing pauses while its box is silent, model replicas wait out a grace
+period, and nothing is touched when every box is silent at once."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -64,7 +61,7 @@ def lease_kept(cp, dep_id):
 
 
 def test_every_box_silent_leaves_everything_in_place(cp):
-    """The 2026-10-14 case: nothing reports, so the control plane is the one cut off."""
+    """Nothing reports, so the control plane is the one cut off."""
     box(cp, "hk1", "n1", NOW - timedelta(hours=1))
     pod = running(cp, "pod", "hk1", "n1")
     model = running(cp, "inference", "hk1", "n1")
@@ -74,7 +71,7 @@ def test_every_box_silent_leaves_everything_in_place(cp):
 
 
 def test_a_running_pod_stays_when_its_box_goes_quiet(cp):
-    box(cp, "hk1", "n1", NOW - timedelta(minutes=44))  # the 2026-10-16 .12 link outage
+    box(cp, "hk1", "n1", NOW - timedelta(minutes=44))  # one box's link down for 44 minutes
     box(cp, "hk2", "n2", NOW)
     pod = running(cp, "pod", "hk1", "n1")
     assert cp.process_unhealthy_miners(now=NOW) == []

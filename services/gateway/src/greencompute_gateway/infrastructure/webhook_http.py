@@ -30,12 +30,14 @@ TIMEOUT_SECONDS = 10.0
 MAX_URL_CHARS = 2048
 USER_AGENT = "GreenCompute-Webhooks/1"
 UNREACHABLE = "could not reach the endpoint over HTTPS (connection, TLS certificate or timeout)"
-# The validator/API server and the GPU machines (.88, .24, .12, .205) and the 5090 cluster.
-_DEFAULT_DENY = "217.138.104.0/24,45.143.122.0/24"
+# Ranges refused in every deployment. Our own servers' public address ranges
+# (the API/validator host and the GPU machines) are deployment settings: set
+# them in GREENCOMPUTE_WEBHOOK_DENY_CIDRS (comma-separated CIDRs).
+_DEFAULT_DENY = ""
 
 
 def _denied_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    """Our servers, plus any GREENCOMPUTE_WEBHOOK_DENY_CIDRS adds (never fewer)."""
+    """_DEFAULT_DENY plus the ranges GREENCOMPUTE_WEBHOOK_DENY_CIDRS lists."""
     raw = _DEFAULT_DENY + "," + os.environ.get("GREENCOMPUTE_WEBHOOK_DENY_CIDRS", "")
     out = []
     for part in raw.split(","):

@@ -3,15 +3,14 @@
 Adds TWO new tables. Touches nothing existing, so this is inert for current
 traffic and fully reversible.
 
-WHY: the subnet was criticised for concentrating emissions. The live cause was
-that `miner_whitelist` held exactly ONE hotkey (the team's own fleet key
-5FmpATto…), so the validator resolved one uid and set 100% of weight to it every
-epoch — on-chain, indistinguishable from deliberately hoarding emissions. Real
-distribution needs every provider to hold their own hotkey, neuron and uid.
+WHY: each provider should have its own hotkey, neuron and uid, so weights can
+go to providers individually; with a single whitelisted hotkey the validator
+resolves one uid and all weight goes to it.
 
 Providers are GPU operators, not Bittensor users, so the platform creates and
 custodies the keypair on their behalf: they supply a payout address, fund the
 coldkey for the registration burn, and we forward their alpha emissions to them.
+Off by default (GREENCOMPUTE_MANAGED_WALLETS_ENABLED).
 
 `*_mnemonic_enc` are AES-256-GCM ciphertext (see infrastructure/secretbox.py),
 bound to their wallet_id and role via AAD. They are Text rather than a fixed

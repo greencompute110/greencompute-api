@@ -570,7 +570,7 @@ def test_admin_reason_list(api):
     assert set(reasons["other"]["applies"]) == {"review", "reject"}
 
 
-# --- review round 1 ----------------------------------------------------------------
+# --- staff confirms, rejections and ignored deposits -------------------------------
 
 
 def test_a_staff_confirm_of_the_invoice_amount_needs_no_note(svc, sent, api):
@@ -667,7 +667,7 @@ def test_a_tiny_underpayment_shows_enough_decimals(svc):
     assert note.startswith("0.199999700 TAO arrived, less than the 0.200000 TAO")
 
 
-# --- review round 2 ----------------------------------------------------------------
+# --- claims, guards and typed hashes -----------------------------------------------
 
 
 def test_an_ignored_deposit_can_still_be_claimed_by_its_sender(svc, api):

@@ -102,9 +102,8 @@ def gamma_info() -> JSONResponse:
     """The netuid, our service hotkey, the commands to mint and spend gamma,
     how to sign requests, and what the chain says about gamma on SN110 as of
     the watcher's last read (`chain`: gamma_enabled, service_url)."""
-    # `limit` in the reply (the weekly gamma limit and where the week
-    # stands; application/gamma.py) is left out of this public description
-    # for now, at the owner's request. The Billing page reads it.
+    # `limit` in the reply (application/gamma.py) is not described in this
+    # route's public description; the Billing page reads it.
     status = gamma_app.chain_status(_session_factory()) or {}
     body = {
         **gamma.how_to_pay(),
@@ -125,7 +124,7 @@ def gamma_info() -> JSONResponse:
     return _json(body)
 
 
-# Kept out of the public API reference for now, with the weekly limit it reports on.
+# Kept out of the public API reference.
 @router.get("/platform/billing/gamma", include_in_schema=False)
 def my_gamma(
     authorization: str | None = Header(default=None),

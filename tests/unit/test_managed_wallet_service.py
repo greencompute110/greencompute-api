@@ -15,7 +15,7 @@ from greencompute_validator.domain.managed_wallet import (
     can_transition,
 )
 
-COLDKEY = "5FmpATtoNvMUisuqPNeanXxXDkhaDpYJShCNi4Xm4cXkwWKH"
+COLDKEY = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"  # //Bob
 HOTKEY = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
 PAYOUT = HOTKEY
 

@@ -1,6 +1,5 @@
-"""The site notice: one short line the owner puts on the website while
-something is in progress (asked for on 1 December 2026, while miners and
-GPUs are re-onboarded after the on-chain changes): shown in a red box on the
+"""The site notice: one short line staff put on the website while
+something is in progress: shown in a red box on the
 network report, the revenue page, the capacity page, the dashboard and the
 rental page.
 
@@ -30,7 +29,7 @@ log = logging.getLogger(__name__)
 
 KEY = "site:notice"
 MAX_LENGTH = 400
-# The owner's wording, tidied. "GPU providers" is the site's word for miners.
+# "GPU providers" is the site's word for miners.
 DEFAULT_TEXT = ("Following recent on-chain updates, we are re-onboarding GPU providers. "
                 "If the GPUs you need are fully rented, more capacity will be available shortly.")
 
@@ -92,7 +91,7 @@ def update(session_factory, changes: dict) -> dict:
 
 # --- the notice by email, to every account -------------------------------------------
 #
-# Asked for with the notice itself: the same text, once, to every account that
+# The notice by email: the same text, once, to every account that
 # has an email address. The email is built and sent by the website (it holds
 # the templates and the mail key), one request per recipient, as for the
 # payment emails (infrastructure/notify_website.py). A send is a "campaign":

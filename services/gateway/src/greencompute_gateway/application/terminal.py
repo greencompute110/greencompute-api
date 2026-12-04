@@ -1,5 +1,5 @@
-"""The website's terminal into a rental (request #34: "Setting up SSH keys is
-the hardest step for anyone non-technical").
+"""The website's terminal into a rental: a shell in the browser, with no
+SSH key to set up.
 
 A browser can't put an API key on a WebSocket, so it first asks for a ticket
 (POST /platform/deployments/{id}/terminal, with the key, like any request)

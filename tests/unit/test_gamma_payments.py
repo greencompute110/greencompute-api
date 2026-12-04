@@ -877,7 +877,7 @@ def next_week(weeks=1):
 
 
 def test_the_shipped_limit_is_10_usd_a_week(tmp_path, monkeypatch):
-    """The subnet owner's starting figure. A 25 gamma payment: $10 this week,
+    """The shipped default. A 25 gamma payment: $10 this week,
     $10 next week, $5 the week after."""
     assert gamma_app.DEFAULT_WEEKLY_LIMIT_CENTS == 1_000
     shipped = make_env(tmp_path, monkeypatch)
@@ -1246,9 +1246,8 @@ def test_limit_in_the_public_and_staff_views(env):
 
 
 def test_the_status_follows_whichever_of_our_hotkeys_is_listed_on_chain():
-    """The chain takes a spend only at a hotkey with a listing. On 1 December
-    2026 the owner listed the service under the validator hotkey (uid 0), not
-    the owner hotkey first planned: the status names the listed one."""
+    """The chain takes a spend only at a hotkey with a listing: the status names
+    whichever of our hotkeys is listed (the validator hotkey, as on chain now)."""
     from greencompute_gateway.infrastructure import gamma_watcher
 
     class Substrate:

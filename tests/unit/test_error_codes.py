@@ -1,5 +1,5 @@
-"""Every error carries `error.code` (machine-readable, #25) and
-`error.message` (plain English, what to do next, #33) next to the unchanged
+"""Every error carries `error.code` (machine-readable) and
+`error.message` (plain English, what to do next) next to the unchanged
 `detail`; Retry-After and the other headers are kept."""
 import pytest
 from fastapi import FastAPI, HTTPException, Query

@@ -1,8 +1,8 @@
 """GET /registry/auth handed every account the same static Basic credential
-(":greencompute-registry") for the builder's registry (external review, Nov
-2026). No customer registry runs and nothing pulls with it, and one shared
-password would mean cross-tenant push/pull on any registry that did; so it is
-turned off (501) and out of the spec until there are per-account credentials."""
+(":greencompute-registry") for the builder's registry. No customer registry
+runs and nothing pulls with it, and one shared password would mean
+cross-tenant push/pull on any registry that did; so it is turned off (501)
+and out of the spec until there are per-account credentials."""
 import base64
 from types import SimpleNamespace
 

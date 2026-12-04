@@ -1,5 +1,4 @@
-"""Expiring API keys (external API user, request #23: "scoped keys: read-only,
-rent-only, spend-limited and expiring"). A key may be made to stop working
+"""Expiring API keys. A key may be made to stop working
 after N days or at a set time; a key made with an expiring key never outlives
 it; an expired key gets 401 api_key_expired, which doesn't count towards the
 per-IP auth-failure throttle (every client behind the host's NAT shares an IP)."""

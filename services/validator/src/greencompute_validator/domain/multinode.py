@@ -158,7 +158,7 @@ CLUSTER_ADDRESS_LABEL = "cluster_ip"
 # Only rank 0 serves an API, so a replica is only routable if its head sits on
 # such a node. Without this the planner ordered purely by node_id and happily
 # made a NAT-only box the head, producing a replica that ran fine but no request
-# could ever reach (5090 cluster: only gc-013 has a public IP).
+# could ever reach.
 INGRESS_LABEL = "serves_ingress"
 
 

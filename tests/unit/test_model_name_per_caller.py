@@ -1,7 +1,6 @@
 """Model names repeat (everyone who deploys Llama 3.1 8B from the dashboard
-gets the same name). Resolving a name took the first match: on 2026-10-17 a
-customer's chat with their own running model went to another customer's
-private one from April and failed (409). A name now means the caller's own
+gets the same name). Taking the first match could send a caller's request to
+someone else's private model. A name now means the caller's own
 workload first, then one shared with them or public, preferring running ones."""
 from datetime import timedelta
 

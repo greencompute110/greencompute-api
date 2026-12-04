@@ -1,4 +1,4 @@
-"""Readable billing (#20 and #37 from an external API user): charges added up
+"""Readable billing: charges added up
 per day and per deployment with names and hours, and monthly statements
 whose lines reconcile opening + credits - charges = closing, as JSON or CSV."""
 from datetime import UTC, date, datetime, timedelta
@@ -55,12 +55,12 @@ def _at(day, hour=12, minute=0):
 
 @pytest.fixture
 def october(world):
-    """Oct 2026: $20 top-up on the 10th; 'miner' (2× 4090 at $0.40) runs 3 h on
+    """Oct 2026: $20 top-up on the 10th; 'worker' (2× 4090 at $0.40) runs 3 h on
     the 10th and 1.5 h on the 11th; 'trainer' (1×) runs 2 h on the 11th and is
     then deleted with its workload; a saved pod's storage on the 12th; two
     shared-model requests; a $1 refund on the 12th."""
     cp, billing = world
-    miner = cp.repository.create_deployment(DeploymentRecord(workload_id=_workload(cp, "miner", 2).workload_id,
+    worker = cp.repository.create_deployment(DeploymentRecord(workload_id=_workload(cp, "worker", 2).workload_id,
                                                              owner_user_id="ann"))
     trainer_wl = _workload(cp, "trainer", 1)
     trainer = cp.repository.create_deployment(DeploymentRecord(workload_id=trainer_wl.workload_id,
@@ -69,21 +69,21 @@ def october(world):
     led.add(_at(10, 8), 2000, "topup", "Card top-up $20.00")
     # 2× GPU at $0.40 = 80 c/h: 3 h on the 10th (3 rows of 80 c), 1.5 h on the 11th
     for h in range(3):
-        led.add(_at(10, 9 + h), -80, "usage", "GPU usage 2× GPU @ $0.40/hr", miner.deployment_id)
-    led.add(_at(11, 1), -80, "usage", "GPU usage 2× GPU @ $0.40/hr", miner.deployment_id)
-    led.add(_at(11, 2), -40, "usage", "GPU usage 2× GPU @ $0.40/hr", miner.deployment_id)
+        led.add(_at(10, 9 + h), -80, "usage", "GPU usage 2× GPU @ $0.40/hr", worker.deployment_id)
+    led.add(_at(11, 1), -80, "usage", "GPU usage 2× GPU @ $0.40/hr", worker.deployment_id)
+    led.add(_at(11, 2), -40, "usage", "GPU usage 2× GPU @ $0.40/hr", worker.deployment_id)
     for h in range(2):  # 2 h × 40 c
         led.add(_at(11, 5 + h), -40, "usage", "GPU usage 1× GPU @ $0.40/hr", trainer.deployment_id)
     cp.repository.delete_workload(trainer_wl.workload_id)
-    led.add(_at(12, 0), -100, "storage", "Saved-pod storage $1.00/day", miner.deployment_id)
+    led.add(_at(12, 0), -100, "storage", "Saved-pod storage $1.00/day", worker.deployment_id)
     led.add(_at(12, 3), -1, "inference", "Inference qwen2.5-7b-instruct: 31 in + 2 out tokens", "req-1")
     led.add(_at(12, 4), -1, "inference", "Inference qwen2.5-7b-instruct: 34 in + 32 out tokens", "req-2")
     led.add(_at(12, 9), -100, "refund", "Refund of unused credit")
-    return cp, billing, miner, trainer
+    return cp, billing, worker, trainer
 
 
 def test_summary_adds_up_per_day_and_per_deployment(october):
-    cp, billing, miner, trainer = october
+    cp, billing, worker, trainer = october
     s = st.spending_summary(billing, cp, "ann", date(2026, 10, 1), date(2026, 10, 31))
     assert (s["topped_up_usd"], s["charged_usd"], s["adjustments_usd"]) == (20.0, 5.42, -1.0)
     assert (s["opening_balance_usd"], s["closing_balance_usd"]) == (0.0, 13.58)
@@ -92,17 +92,17 @@ def test_summary_adds_up_per_day_and_per_deployment(october):
     assert days["2026-10-11"]["charged_usd"] == 2.0
     assert days["2026-10-12"]["storage_usd"] == 1.0 and days["2026-10-12"]["shared_models_usd"] == 0.02
     deps = {d["deployment_id"]: d for d in s["deployments"]}
-    m = deps[miner.deployment_id]
-    assert (m["name"], m["hours"], m["gpu_usd"], m["storage_usd"], m["total_usd"]) == ("miner", 4.5, 3.6, 1.0, 4.6)
+    m = deps[worker.deployment_id]
+    assert (m["name"], m["hours"], m["gpu_usd"], m["storage_usd"], m["total_usd"]) == ("worker", 4.5, 3.6, 1.0, 4.6)
     assert (m["gpu_model"], m["gpu_count"], m["state"]) == ("rtx4090", 2, "running")
     t = deps[trainer.deployment_id]
     assert (t["name"], t["state"], t["hours"]) == ("trainer", "deleted", 2.0)
-    assert s["deployments"][0]["deployment_id"] == miner.deployment_id  # most expensive first
+    assert s["deployments"][0]["deployment_id"] == worker.deployment_id  # most expensive first
     assert (s["shared_models_usd"], s["shared_model_requests"]) == (0.02, 2)
 
 
 def test_statement_lines_reconcile(october):
-    cp, billing, miner, trainer = october
+    cp, billing, worker, trainer = october
     stmt = st.monthly_statement(billing, cp, "ann", "2026-10")
     assert (stmt["month"], stmt["from"], stmt["to"]) == ("2026-10", "2026-10-01", "2026-10-31")
     assert stmt["opening_balance_cents"] + stmt["credits_cents"] - stmt["charges_cents"] == stmt["closing_balance_cents"]
@@ -110,9 +110,9 @@ def test_statement_lines_reconcile(october):
                                              "Shared models": 2}
     first = stmt["lines"][0]
     assert (first["date"], first["type"], first["amount_cents"]) == ("2026-10-10", "Top-up", 2000)
-    miner_day = next(x for x in stmt["lines"] if x["date"] == "2026-10-10" and x["type"] == "GPU rental")
-    assert (miner_day["description"], miner_day["quantity"], miner_day["amount_usd"]) == (
-        "miner, 2× rtx4090", "3.0 h", -2.4)
+    worker_day = next(x for x in stmt["lines"] if x["date"] == "2026-10-10" and x["type"] == "GPU rental")
+    assert (worker_day["description"], worker_day["quantity"], worker_day["amount_usd"]) == (
+        "worker, 2× rtx4090", "3.0 h", -2.4)
     storage = next(x for x in stmt["lines"] if x["type"] == "Saved-pod storage")
     assert storage["quantity"] == "1 day"
     shared = next(x for x in stmt["lines"] if x["type"] == "Shared models")
@@ -131,8 +131,8 @@ def test_statement_csv_has_balances_lines_and_totals(october):
 
     csv_text = st.statement_csv(st.monthly_statement(billing, cp, "ann", "2026-10"))
     rows = [r for r in csv.reader(io.StringIO(csv_text)) if r]
-    assert ["2026-10-10", "GPU rental", "miner, 2× rtx4090", "3.0 h"] == rows[5][:4] or any(
-        r[:4] == ["2026-10-10", "GPU rental", "miner, 2× rtx4090", "3.0 h"] for r in rows)
+    assert ["2026-10-10", "GPU rental", "worker, 2× rtx4090", "3.0 h"] == rows[5][:4] or any(
+        r[:4] == ["2026-10-10", "GPU rental", "worker, 2× rtx4090", "3.0 h"] for r in rows)
     assert rows[2] == ["date", "type", "description", "quantity", "deployment_id", "amount_usd"]
     assert rows[3][1:] == ["Opening balance", "", "", "", "0.00"]
     assert any(r[1] == "Closing balance" and r[-1] == "13.58" for r in rows)

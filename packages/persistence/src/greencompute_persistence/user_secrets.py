@@ -4,7 +4,7 @@ A secret's value is written through the API and read back by nothing a
 client can call: list, create, replace and delete answer with its name and
 dates only. A workload refers to secrets by name,
 
-    metadata.secret_env = {"HF_TOKEN": "hf-read", "POOL_PASS": "pool"}   (a pod)
+    metadata.secret_env = {"HF_TOKEN": "hf-read", "API_TOKEN": "api-token"}   (a pod)
     metadata.hf_token_secret = "hf-read"                                (a model)
 
 and the values are filled in only when the control plane hands the workload
@@ -149,8 +149,7 @@ def resolve_workload_secrets(workload, session_factory):
 # --- Keeping values out of error text ------------------------------------------------
 # A machine's error report can quote the command it ran, and a `docker run`
 # command line holds every `-e VAR=value`: the resolved secrets, the plain
-# env, HF_TOKEN (external review, Nov 2026: str(TimeoutExpired) is the whole
-# argv). The control plane passes every reported error through this before
+# env, HF_TOKEN (str(TimeoutExpired), for one, is the whole argv). The control plane passes every reported error through this before
 # it is stored (last_error, the lease's reason, the deployment event) or
 # sent on (bus, events, webhooks).
 

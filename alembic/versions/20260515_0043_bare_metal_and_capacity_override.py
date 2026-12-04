@@ -4,10 +4,9 @@ bare_metal_inquiries — dedicated lead capture for the bare-metal node CTA on
 the rental page. Separate from commercial_inquiries because the form fields
 and sales triage workflow are different.
 
-gpu_capacity_overrides — admin-controlled override for the public capacity
-surface. When sales contracts capacity ahead of miners going live, lets the
-public /capacity and internal /rental pages advertise cluster size rather
-than currently-measured counts.
+gpu_capacity_overrides — staff figures per GPU class for the admin view of the
+GPU pool. (Later revisions keep them out of anything public; see
+GpuCapacityOverrideORM.)
 
 Revision ID: 20260515_0043
 Revises: 20260514_0042

@@ -2,15 +2,27 @@
 of it, the result it publishes (`gca1`, and `capacity_audit` in the signed
 audit report), and what the gateway shows of it.
 
-The owner's requirement of 1 December 2026: most GPUs are under private
-contract, so each provider gets a miner hotkey that writes its capacity on
-chain, the owner's validator audits it and publishes the result, and other
-validators read that. Weights do NOT follow the audit unless
+Each provider gets a miner hotkey that writes its capacity on chain, the
+owner validator audits it and publishes the result, and other validators
+read that. Weights do NOT follow the audit unless
 GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT is turned on; several tests here
 hold that line.
 
 No chain is touched: commitments come from fakes, keys are throwaway
-derivations.
+derivations. The parity and auditor tests load greencompute-audit and
+greencompute-node from beside this repo; without them they skip.
+
+Verify it yourself: miners' gc1 text is in Commitments.CommitmentOf for
+netuid 110 (mainnet). The validator hotkey's own commitment there holds the
+epoch report's SHA256 as its first field, and the gca1 summary in the fields
+after it when the chain accepts them. GET /validator/v1/capacity-audit and
+/validator/v1/audit/reports/{epoch_id} serve the report, and
+/validator/v1/audit/hotkey.pub its signing key. In greencompute-audit,
+`python -m audit --once` checks the signature and anchor and recomputes
+capacity_audit and incentive.weights (audit/capacity.py
+verify_capacity_audit). It cannot check the evidence itself (which machines
+report and are online, the contracts on file, reports_as): that is the
+validator's own record, and the auditor says so ("evidence NOT checked").
 """
 from __future__ import annotations
 
@@ -294,7 +306,7 @@ def test_which_field_is_the_commitment_is_the_auditors_choice_too(auditor):
 def test_fields_are_read_however_the_client_decoded_them():
     digest = bytes.fromhex("7f52496745bad198462e3e411c4a42eb1278dc1adb300b556e1a34417a919d01")
     text = b"gc1;od=rtx4090:16"
-    # py-substrate-interface, as read from mainnet on 1 December 2026.
+    # The shape py-substrate-interface returns for a commitment's fields.
     assert capacity.decode_fields({"fields": [{"Raw32": "0x" + digest.hex()}]}) == [digest]
     # Two fields; the hash first.
     assert capacity.decode_fields({"fields": [{"Raw32": "0x" + digest.hex()}, {"Raw17": "0x" + text.hex()}]}) == [
@@ -583,6 +595,15 @@ def _node(s, node_id, model, count, *, hotkey=OPERATOR, seen=NOW, farmer=None, h
         s.add(NodeFarmerORM(node_id=node_id, farmer_id=farmer, hidden=hidden, updated_at=NOW))
 
 
+# The whitelist is the validator's list of approved miner hotkeys (miner_whitelist
+# table, admin-managed; GET /validator/v1/whitelisted-miners publishes the hotkeys and
+# whether it is enforced). Machines reporting under other hotkeys are not evidence and
+# are not scored. Each report still shows who
+# was scored (scorecards, weight_snapshot), each miner's reports_as, and
+# capacity_audit.incentive.in_use: true when that epoch's weights came from the audit,
+# false when they came from the scorecards.
+
+
 def seed(session_factory) -> None:
     """The network the audits above describe."""
     with session_scope(session_factory) as s:
@@ -800,7 +821,7 @@ def test_the_audit_is_in_the_signed_report_and_its_result_on_chain(svc):
     assert svc._chain.anchors == [(bytes.fromhex(audit_report.report_sha256),
                                    [b"gca1;e=110-9626400;b=9626402;155=nc:0;201=ok:36;202=ov:14"])]
     assert audit_report.chain_commitment_tx == "0xtx1"
-    # The weights are the scorecards', to the operator alone, exactly as before.
+    # Flag off: the weights are the scorecards' (here only OPERATOR is whitelisted and probed).
     assert audit_report.report_json["weight_snapshot"]["weights"].keys() == {OPERATOR}
     assert [uids for uids, _ in svc._chain.weights] == [[155]]
     # Stored, and what the public endpoint serves.
@@ -983,7 +1004,7 @@ def test_switched_off_nothing_is_read_and_the_report_is_as_before(svc, monkeypat
 
 def test_with_the_flag_off_weights_are_exactly_what_they_were(svc, monkeypatch):
     """The line this work must not cross: weights by audited capacity are a
-    dry run until the owner turns the flag on. Publish once with the whole
+    dry run until GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT is turned on. Publish once with the whole
     feature switched off, once with it on and an audit in hand that would
     send everything to Farmer A: the snapshot and the set_weights call are
     byte for byte the same, and no commitment is read for them."""
@@ -1262,24 +1283,22 @@ def test_the_migration_adds_a_nullable_unique_hotkey():
 
 # --- the incentive: the weights that follow the audit ----------------------------------------
 #
-# Decided 4 December 2026: most GPUs are under private contract, and those
-# miners are where most revenue comes from, yet a validator has nothing of
-# theirs to probe. One rule for both kinds of miner: verified GPUs at list
-# price; on demand, only on machines that are online, times the share of
-# the epoch's probes the miner passed.
+# Contract miners have no machine a validator can probe. One rule for both
+# kinds of miner: verified GPUs at list price; on demand, only on machines
+# that are online, times the share of the epoch's probes the miner passed.
 
 W1, W2, W3, W4, W5 = (_key(f"Wallet{n}") for n in range(1, 6))
 WALLET_UIDS = {W1: 11, W2: 12, W3: 13, W4: 14, W5: 15}
 WALLET_OD = {W1: {"rtx4090": 8, "rtx5090": 8}, W2: {"rtx5090": 8}, W3: {"rtx5090": 8}}
-WALLET_CT = {W4: {"rtx5090": 288}, W5: {"rtx4090": 48}}
+WALLET_CT = {W4: {"rtx5090": 32}, W5: {"rtx4090": 16}}
 
 
 def _five_wallets(commitments=None, uids=WALLET_UIDS):
-    """The network as it is being restructured: three miners on demand (one
-    with an RTX 4090 and an RTX 5090 machine, two with an RTX 5090 machine
-    each) and two under private contract (288 RTX 5090, 48 RTX 4090)."""
+    """Five miners: three on demand (one with an RTX 4090 and an RTX 5090
+    machine, two with an RTX 5090 machine each) and two under private
+    contract."""
     said = {W1: "gc1;od=rtx4090:8,rtx5090:8", W2: "gc1;od=rtx5090:8", W3: "gc1;od=rtx5090:8",
-            W4: "gc1;ct=rtx5090:288", W5: "gc1;ct=rtx4090:48", **(commitments or {})}
+            W4: "gc1;ct=rtx5090:32", W5: "gc1;ct=rtx4090:16", **(commitments or {})}
     return capacity.audit_capacity(
         netuid=110, block=BLOCK, audited_at=NOW,
         commitments={hotkey: {"block": 9_640_000, "fields": _fields(text)} for hotkey, text in said.items()},
@@ -1295,13 +1314,13 @@ def _weights(audit=None, **kw):
 def test_contract_miners_earn_by_the_gpus_under_contract():
     """Everything online, every probe passed: each miner's weight is its GPUs
     at list price. The two contract miners, who have no machine a validator
-    can probe and got nothing from the scorecards, hold 92% of it."""
+    can probe and got nothing from the scorecards, hold most of it."""
     out = _weights()
-    total = 880 + 560 + 560 + 20160 + 1920
-    assert out["weights"] == {W1: 880 / total, W2: 560 / total, W3: 560 / total, W4: 20160 / total,
-                              W5: 1920 / total}
+    total = 880 + 560 + 560 + 2240 + 640
+    assert out["weights"] == {W1: 880 / total, W2: 560 / total, W3: 560 / total, W4: 2240 / total,
+                              W5: 640 / total}
     assert sum(out["weights"].values()) == pytest.approx(1.0)
-    assert out["weights"][W4] + out["weights"][W5] == pytest.approx(0.9169, abs=1e-4)
+    assert out["weights"][W4] + out["weights"][W5] == pytest.approx(0.5902, abs=1e-4)
     assert (out["version"], out["in_use"], out["online_known"]) == (1, False, True)
     assert out["rules"] == {"on_demand_factor": 1.0, "online_within_seconds": 900}
     by = {m["hotkey"]: m for m in out["miners"]}
@@ -1309,7 +1328,7 @@ def test_contract_miners_earn_by_the_gpus_under_contract():
     assert by[W1] == {"hotkey": W1, "uid": 11, "online": {"rtx4090": 8, "rtx5090": 8}, "reports_as": [W1],
                       "probes": {"sent": 0, "passed": 0}, "quality": 1.0,
                       "counted": {"od": {"rtx4090": 8, "rtx5090": 8}, "ct": {}}, "value_cents_per_hour": 880.0}
-    assert by[W4]["counted"] == {"od": {}, "ct": {"rtx5090": 288}} and by[W4]["value_cents_per_hour"] == 20160
+    assert by[W4]["counted"] == {"od": {}, "ct": {"rtx5090": 32}} and by[W4]["value_cents_per_hour"] == 2240
     # With nothing offline and nothing failed, these are the weights by plain capacity.
     assert out["weights"] == _five_wallets()["weights"]
 
@@ -1320,8 +1339,8 @@ def test_a_machine_that_stopped_reporting_earns_nothing():
     by = {m["hotkey"]: m for m in out["miners"]}
     assert by[W2]["counted"] == {"od": {}, "ct": {}} and by[W2]["value_cents_per_hour"] == 0
     assert by[W1]["counted"]["od"] == {"rtx5090": 8} and by[W1]["value_cents_per_hour"] == 560
-    total = 560 + 560 + 20160 + 1920
-    assert out["weights"] == {W1: 560 / total, W3: 560 / total, W4: 20160 / total, W5: 1920 / total}
+    total = 560 + 560 + 2240 + 640
+    assert out["weights"] == {W1: 560 / total, W3: 560 / total, W4: 2240 / total, W5: 640 / total}
     # The audit itself is unmoved: the machine is still listed, the verdict still ok.
     assert {m["hotkey"]: m["verdict"] for m in _five_wallets()["miners"]}[W2] == "ok"
     # Online beyond what was committed counts for nothing more.
@@ -1344,9 +1363,9 @@ def test_failed_probes_take_their_share_of_on_demand_weight_away():
     assert (by[W2]["quality"], by[W2]["value_cents_per_hour"]) == (0.0, 0.0) and W2 not in out["weights"]
     assert (by[W3]["quality"], by[W3]["probes"]) == (1.0, {"sent": 0, "passed": 0})   # probes only take away
     # A contract miner has nothing to probe: its GPUs count as they are.
-    assert by[W4]["value_cents_per_hour"] == 20160
-    total = 880 * 0.9 + 560 + 20160 + 1920
-    assert out["weights"][W1] == 880 * 0.9 / total and out["weights"][W4] == 20160 / total
+    assert by[W4]["value_cents_per_hour"] == 2240
+    total = 880 * 0.9 + 560 + 2240 + 640
+    assert out["weights"][W1] == 880 * 0.9 / total and out["weights"][W4] == 2240 / total
 
 
 def test_a_miners_probes_are_those_of_the_hotkeys_its_machines_report_under():
@@ -1370,11 +1389,11 @@ def test_a_miners_probes_are_those_of_the_hotkeys_its_machines_report_under():
 
 def test_the_owner_can_make_a_gpu_on_demand_count_for_more_or_less():
     double = _weights(on_demand_factor=2)
-    total = 2 * (880 + 560 + 560) + 20160 + 1920
-    assert double["weights"][W1] == 1760 / total and double["weights"][W4] == 20160 / total
+    total = 2 * (880 + 560 + 560) + 2240 + 640
+    assert double["weights"][W1] == 1760 / total and double["weights"][W4] == 2240 / total
     assert double["rules"]["on_demand_factor"] == 2.0
     none = _weights(on_demand_factor=0)
-    assert none["weights"] == {W4: 20160 / 22080, W5: 1920 / 22080}
+    assert none["weights"] == {W4: 2240 / 2880, W5: 640 / 2880}
     # Anything but a number from 0 up makes no weights at all (infinity would make them all NaN).
     for factor in (float("inf"), float("nan"), -1):
         with pytest.raises(ValueError, match="on_demand_factor"):
@@ -1385,11 +1404,11 @@ def test_only_registered_miners_with_something_counted_have_weight():
     # Miner 5's hotkey isn't registered yet: it is in the list, with no weight.
     out = _weights(_five_wallets(uids={w: u for w, u in WALLET_UIDS.items() if w != W5}))
     by = {m["hotkey"]: m for m in out["miners"]}
-    assert by[W5]["uid"] is None and by[W5]["value_cents_per_hour"] == 1920 and W5 not in out["weights"]
+    assert by[W5]["uid"] is None and by[W5]["value_cents_per_hour"] == 640 and W5 not in out["weights"]
     assert sum(out["weights"].values()) == pytest.approx(1.0)
     # A contract miner that commits more than the contracts on file say: only what is on file counts.
     over = _weights(_five_wallets({W4: "gc1;ct=rtx5090:500"}))
-    assert {m["hotkey"]: m for m in over["miners"]}[W4]["counted"]["ct"] == {"rtx5090": 288}
+    assert {m["hotkey"]: m for m in over["miners"]}[W4]["counted"]["ct"] == {"rtx5090": 32}
     # Nobody committed: nothing to count, no weights (the scorecards then stand).
     nobody = capacity.audit_capacity(netuid=110, block=BLOCK, audited_at=NOW, commitments={}, uids=WALLET_UIDS,
                                      providers={W1: "Miner 1"}, operators=set(), evidence_od=WALLET_OD,

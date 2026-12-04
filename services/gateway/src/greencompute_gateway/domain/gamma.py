@@ -15,27 +15,26 @@ Lium (SN51), engy (SN53) and SayGM (SN28) already take it:
    (wallet sign-in) for an API key.
 
 So every dollar paid in gamma is a dollar of SN110 alpha already bought and
-burned. The buyback gives contract, card and crypto revenue the same
-treatment after each period ends (a quarter by default; the network
-report's settings): the owner mints gamma with that much TAO into a
-treasury hotkey and spends it at the same service, so GammaSpent at our
-service is all revenue, which anyone can read on chain. Treasury spends are
-recorded as buybacks and never credited to anyone.
+burned. The buyback (application/treasury.py, GET /platform/revenue) has
+two parts: SN110 alpha the treasury wallet buys and keeps (its add-stake
+events on chain), and gamma the treasury mints and spends at our service
+(bought and burned). Treasury spends of gamma are recorded as buybacks and
+never credited to anyone; GammaSpent at our service hotkeys can be read on
+chain.
 
-Gamma pays us nothing in hand, so how much credit it buys is limited: a
-weekly limit, $10 until staff set another (application/gamma.py). Gamma
-spent above it waits and is credited in a later week; it is never refused.
+Gamma pays us nothing in hand, so how much credit it buys is limited by a
+setting staff make (application/gamma.py). Gamma spent above it waits and
+is credited later; it is never refused.
 
 Settings (gateway env):
 - GREENCOMPUTE_GAMMA_SERVICE_HOTKEYS: our service hotkeys, comma-separated;
   the first is where customers spend and the receiver of signed requests.
-  Default: SN110's subnet-owner hotkey, the one `set_service` is published
-  for (the owner coldkey signs it; no validator permit needed).
+  Default: SN110_SERVICE_HOTKEY (the hotkey Services[110] lists: the owner
+  validator hotkey, uid 0), then SN110's subnet-owner hotkey.
 - GREENCOMPUTE_GAMMA_TREASURY_COLDKEYS: coldkeys whose deposits' spends are
   our own buybacks, whatever the hotkey. Default: SN110's owner coldkey, so
   the owner's buyback is never credited to anyone even before any setting
-  is made (on .88 the gateway gets env only through the server's own
-  compose file).
+  is made.
 - GREENCOMPUTE_GAMMA_TREASURY_HOTKEYS: hotkeys whose spends are buybacks too
   (default none), for a deposit whose coldkey can't be read (closed at once).
 - GREENCOMPUTE_GAMMA_SERVICES_URL: where services.json is served (default
@@ -47,18 +46,16 @@ from __future__ import annotations
 
 import os
 
-#: The hotkey SN110's service is listed under on chain (Services[110], read
-#: 2026-12-01, the day the owner switched gamma on and listed it): the
-#: owner's validator hotkey, uid 0. Customers spend their gamma at it; a
+#: The hotkey SN110's service is listed under on chain (Services[110]): the
+#: owner validator hotkey, uid 0. Customers spend their gamma at it; a
 #: spend at a hotkey with no listing is refused by the chain
 #: (ServiceDoesNotExist).
 SN110_SERVICE_HOTKEY = "5CCf21ieTFDMkVMs9BHe2Tb6ysVDGVHqbgKjU21CURLPq32d"
-#: SN110's subnet-owner hotkey on mainnet (SubnetOwnerHotkey[110], read
-#: 2026-11-23), uid 158: where the service was first meant to be listed. It
-#: stays one of our service hotkeys, so a spend there is read too should the
-#: owner ever list it as well.
+#: SN110's subnet-owner hotkey on mainnet (SubnetOwnerHotkey[110]). It is
+#: also one of our service hotkeys, so a spend there is read too if the
+#: service is ever listed under it.
 SN110_OWNER_HOTKEY = "5CwckYmAV3fET8V9KTKfqds6BnRGACAgofECQqdYfa2Q9rvp"
-#: SN110's owner coldkey (SubnetOwner[110], read 2026-11-24): it signs the
+#: SN110's owner coldkey (SubnetOwner[110] on chain): it signs the
 #: buybacks, so gamma its deposits spend at our service is ours.
 SN110_OWNER_COLDKEY = "5D53sX6AwAzXUB24G85Ch35hYr5rCpXjYFWpFTe4uzBb75sL"
 

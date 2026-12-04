@@ -10,7 +10,7 @@ from greencompute_gateway.infrastructure import price_feed
 from greencompute_gateway.infrastructure.billing_repository import BillingRepository
 from greencompute_gateway.transport import routes
 
-TAO_ADDR = "5FFzLoiNKzXVgG4Rvr4wR2NeuymvFZTptCujX6abGPaUgqwN"
+TAO_ADDR = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"  # //Alice
 
 
 @pytest.fixture

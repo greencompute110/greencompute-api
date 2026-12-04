@@ -1,15 +1,9 @@
 """How a miner signs in, and what a signed-in miner may say and see.
 
-1 December 2026: the control plane (and the validator) accepted a shared-secret
-signature whenever the caller asked for that mode, checked against the secret
-the miner registered with. The operator miner's was the example from the docs,
-so a caller who guessed it WAS the operator miner: it re-registered it with its
-own payout address and reported a third party's tunnel as the address of both
-catalog models, which the gateway then sent requests (and the node secret) to.
-
-So: shared-secret sign-in is off unless switched on (local development), a
-model's reported address must be on one of the miner's own machines, and the
-miner list routes give a miner its own deployments and machines only.
+Shared-secret sign-in is off unless switched on (local development); a miner
+signs with its hotkey. A model's reported address must be on one of the
+miner's own machines, and the miner list routes give a miner its own
+deployments and machines only.
 """
 import json
 from types import SimpleNamespace
@@ -25,8 +19,8 @@ from greencompute_protocol import DeploymentRecord, DeploymentState, sign_payloa
 from greencompute_validator import config as v_config
 from greencompute_validator.transport import security as v_security
 
-HOTKEY = "5FmpATtoNvMUisuqPNeanXxXDkhaDpYJShCNi4Xm4cXkwWKH"
-SECRET = "your-shared-secret"  # the docs' example: what the operator miner really had
+HOTKEY = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"  # //Bob
+SECRET = "your-shared-secret"  # the docs' example secret
 
 
 def test_shared_secret_sign_in_is_off_unless_it_is_switched_on():
@@ -114,10 +108,10 @@ def miner(monkeypatch):
     """The control plane's routes with the caller signed in as miner "m",
     which has one machine; miner "other" has another."""
     monkeypatch.setattr(cp_routes, "require_miner_request", lambda *a, **k: None)
-    nodes = [_node("m", "node-a", "http://172.16.10.12:8007"), _node("other", "node-b", "http://10.0.0.9:8007")]
+    nodes = [_node("m", "node-a", "http://192.0.2.12:8007"), _node("other", "node-b", "http://10.0.0.9:8007")]
     deployments = [
         DeploymentRecord(deployment_id="d1", workload_id="w1", hotkey="m", node_id="node-a",
-                         state=DeploymentState.READY, endpoint="http://172.16.10.12:8007/inference/d1",
+                         state=DeploymentState.READY, endpoint="http://192.0.2.12:8007/inference/d1",
                          ssh_private_key="-----BEGIN KEY-----"),
         DeploymentRecord(deployment_id="d2", workload_id="w2", hotkey="other", node_id="node-b",
                          state=DeploymentState.READY, endpoint="http://10.0.0.9:8007/inference/d2",
@@ -154,16 +148,16 @@ def _report(miner, endpoint, deployment_id="d1"):
 
 
 @pytest.mark.parametrize("endpoint", [
-    "https://yisfp-82-29-54-119.run.pinggy-free.link",          # what was reported on 1 December
-    "https://yisfp-82-29-54-119.run.pinggy-free.link/inference/d1",
-    "http://172.16.10.12:8007.evil.example/inference/d1",       # looks like the machine, isn't
-    "http://172.16.10.12:8007@evil.example/inference/d1",
-    "http://172.16.10.12:9999/inference/d1",                    # another port
-    "https://172.16.10.12:8007/inference/d1",                   # another scheme
-    "http://172.16.10.12:8007/inference/d2",                    # another deployment's path
-    "http://172.16.10.12:8007/inference/d1/../../x",
-    "http://172.16.10.12:8007/inference/d1?to=evil.example",
-    "http://172.16.10.12:8007",
+    "https://tunnel.example.net",                               # a tunnel, not one of the miner's machines
+    "https://tunnel.example.net/inference/d1",
+    "http://192.0.2.12:8007.evil.example/inference/d1",         # looks like the machine, isn't
+    "http://192.0.2.12:8007@evil.example/inference/d1",
+    "http://192.0.2.12:9999/inference/d1",                      # another port
+    "https://192.0.2.12:8007/inference/d1",                     # another scheme
+    "http://192.0.2.12:8007/inference/d2",                      # another deployment's path
+    "http://192.0.2.12:8007/inference/d1/../../x",
+    "http://192.0.2.12:8007/inference/d1?to=evil.example",
+    "http://192.0.2.12:8007",
     "http://10.0.0.9:8007/inference/d1",                        # another miner's machine
     "http://[bad/inference/d1",
 ])
@@ -175,10 +169,10 @@ def test_a_model_address_that_is_not_on_the_miners_machines_is_refused(miner, en
 
 
 @pytest.mark.parametrize("endpoint", [
-    "http://172.16.10.12:8007/inference/d1",
-    "http://172.16.10.12:8007/inference/d1/",
-    "http://172.16.10.12:8007/vms/d1",
-    "ssh://root@217.138.104.12:30001",   # a rented pod: not an http address
+    "http://192.0.2.12:8007/inference/d1",
+    "http://192.0.2.12:8007/inference/d1/",
+    "http://192.0.2.12:8007/vms/d1",
+    "ssh://root@203.0.113.12:30001",   # a rented pod: not an http address
     None,                                # pulling / starting / failed reports carry none
 ])
 def test_the_addresses_a_node_agent_reports_are_accepted(miner, endpoint):
@@ -189,7 +183,7 @@ def test_the_addresses_a_node_agent_reports_are_accepted(miner, endpoint):
 
 def test_a_miner_whose_machines_report_no_address_is_not_judged(miner):
     miner.nodes[0].api_base_url = None
-    assert _report(miner, "http://172.16.10.12:8007/inference/d1").status_code == 200
+    assert _report(miner, "http://192.0.2.12:8007/inference/d1").status_code == 200
 
 
 def test_a_machine_address_under_a_path_is_matched_whole(miner):

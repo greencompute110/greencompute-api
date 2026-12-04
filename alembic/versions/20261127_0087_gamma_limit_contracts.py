@@ -1,7 +1,7 @@
 """gamma_spends.waiting_cents; contracts, contract_payments
 
-- gamma_spends.waiting_cents: the part of a customer's gamma spend that is
-  waiting for room under the weekly gamma limit. NOT NULL with a constant
+- gamma_spends.waiting_cents: the part of a customer's gamma spend not yet
+  credited (credited later, oldest spend first). NOT NULL with a constant
   default: catalog-only on Postgres, and the table is tiny.
 - gamma_spends.coldkey: the deposit's coldkey at the time of the spend, so
   waiting gamma can be screened again before it is credited.

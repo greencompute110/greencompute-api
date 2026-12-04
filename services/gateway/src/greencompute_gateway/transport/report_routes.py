@@ -25,6 +25,16 @@ Staff (admin key), kept out of the public spec:
   /platform/admin/treasury-buybacks/{id}: a treasury purchase staff enter
 - GET  /platform/admin/farmers/{id}/statement?month=YYYY-MM
 - POST /platform/admin/farmers/{id}/payments, DELETE /platform/admin/farmer-payments/{id}
+
+Some of these staff records are also the evidence the validator's capacity
+audit checks each miner's on-chain commitment against (services/validator/
+.../infrastructure/capacity_evidence.py): whose a machine is and whether it
+is hidden, a farmer's miner hotkey and `terms.contract_gpus`, the active
+contracts that name GPUs, and the setting `listed_within_days`. Contract
+GPUs are entered by staff from the signed contract; nothing measures them.
+Each epoch's signed, on-chain-anchored audit report carries the evidence
+per miner (GET https://validator.green-compute.com/validator/v1/capacity-audit),
+so a change shows in the next epoch's report.
 """
 from __future__ import annotations
 
@@ -75,7 +85,20 @@ def network_report() -> JSONResponse:
     (`od` on demand, `ct` under contract), what the validator verified of
     it and its verdict, from the signed audit report whose SHA256
     (`report_sha256`) is on chain. Revenue and buybacks are a report of
-    their own: `GET /platform/revenue`. Refreshed every minute."""
+    their own: `GET /platform/revenue`. Refreshed every minute.
+
+    On demand: machines that reported their GPU inventory within the report's
+    listed period (`listed_within_days`); under contract: GPUs staff recorded
+    from running contracts (declared, not measured). A provider's `share` is
+    its part of the network's capacity valued at list price, not its weight.
+    To check `on_chain`: fetch
+    https://validator.green-compute.com/validator/v1/audit/reports/{epoch_id};
+    its SHA256 is `report_sha256`, the first field of Commitments.CommitmentOf
+    (netuid 110, `validator_hotkey`) as of the anchoring block. Each miner's
+    evidence and the weights that follow (`capacity_audit.incentive`) are in
+    GET /validator/v1/capacity-audit; greencompute-audit recomputes them.
+    Committing hotkeys not linked to a provider are counted in `unlinked`
+    and appear in the full audit."""
     value = report.public_report(_sf())
     if value is None:
         raise coded(404, "not_found", "the network report isn't published yet")
@@ -86,15 +109,22 @@ def network_report() -> JSONResponse:
 def revenue_and_buybacks() -> JSONResponse:
     """Subnet 110's revenue in US dollars per period (`period`: quarter by
     default), of two kinds: on-demand, through the website
-    (`on_demand_usd`), and contracts agreed directly (`contracts`: label,
-    term and what was received; never a name). Figures run through
+    (`on_demand_usd`), and contracts agreed directly (`contracts`: a label,
+    the title staff gave it (`name`) while titles are public, kind, term,
+    GPU type, what was received and bought back; never a GPU count). Figures run through
     `revenue.through` (the end of the last completed week unless
     `revenue.public_through` says otherwise). Then the buyback
     (`buyback_usd`), which is two things together: the treasury buyback,
     SN110 alpha the treasury wallet bought (`treasury.wallet`, to check it
     against on chain), and gamma, which is bought back and burned. The
     network's GPUs are a report of their own: `GET /platform/report`.
-    Refreshed every minute."""
+    Refreshed every minute.
+
+    Contract revenue is the payments staff recorded as received, the
+    platform's own record. The treasury buyback and gamma can be checked on
+    chain: `buybacks.on_chain.how_to_check` says what to read (SN110 alpha
+    arriving at the treasury wallet, and SubtensorModule.GammaSpent at the
+    service hotkeys), and GET /gamma/spent lists the gamma spends."""
     value = report.public_revenue(_sf())
     if value is None:
         raise coded(404, "not_found", "revenue and buybacks aren't published yet")
@@ -231,8 +261,8 @@ def admin_create_contract(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
     """{"name", "starts_on", "farmer_id"?, "gpu_model"?, "gpu_count"?,
-    "monthly_usd"?, "term_months"? or "ends_on"?, "notes"?}: a contract the
-    sales team made directly, e.g. for one month, two months or a quarter.
+    "monthly_usd"?, "term_months"? or "ends_on"?, "notes"?}: a contract agreed
+    directly, e.g. for one month, two months or a quarter.
     Or a budget contract, {"budget_usd", "used_usd"?} in place of
     "monthly_usd" and "term_months": worth that sum in all, used up in
     GPU-hours, with no months."""

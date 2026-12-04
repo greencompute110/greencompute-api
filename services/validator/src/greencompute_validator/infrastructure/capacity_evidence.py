@@ -11,9 +11,15 @@ side of domain/capacity.py, read from the database.
   machine reports under (an operator hotkey), when it is whitelisted. So
   every listed GPU that reports under a whitelisted hotkey belongs to
   exactly one miner.
+  A machine's GPU model and count are what its node agent declares (its
+  GREENCOMPUTE_GPU_MODEL and GREENCOMPUTE_GPU_COUNT settings, greencompute-node),
+  sent in reports signed with the miner hotkey. The validator does not measure
+  them. What it observes is whether the machine keeps reporting (online) and
+  the inference canaries on machines that serve catalog models.
 - GPUs under contract: the provider's contracts that are active today
-  (started, not ended, not archived) and name GPUs. Staff enter them from
-  the signed contract; nothing measures them.
+  (started, not ended, not archived) and name GPUs, plus the GPUs staff set on
+  the provider (`terms.contract_gpus`). Staff enter both from the signed
+  contract; nothing measures them, and they count without a probe.
 
 The validator and the gateway are separate services, so the gateway's
 package isn't imported here: the tables are read directly.

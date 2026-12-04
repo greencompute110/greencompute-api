@@ -178,9 +178,9 @@ def test_a_try_the_website_never_answered_is_repeated_safely(monkeypatch):
 
 
 def test_a_full_mail_quota_pauses_the_send_and_the_rest_go_out_later(env, monkeypatch):
-    """What happened on 1 December 2026: the mail service took the first
-    emails and then refused every one. The send must stop there, say why,
-    and later reach only the accounts that are still without it."""
+    """The mail service takes the first emails and then refuses every one: the
+    send stops there, says why, and later reaches only the accounts still
+    without it."""
     import time
 
     from datetime import UTC, datetime
@@ -373,10 +373,8 @@ def test_daily_batches_stop_when_the_notice_comes_down(env, monkeypatch):
 
 
 def test_a_send_is_for_the_accounts_there_were_when_it_started(env, monkeypatch):
-    """What happened on 2 December 2026: 41 accounts were opened the evening
-    after the send began (mostly test accounts), and the daily batches would
-    have written to them days later. A send, and its batches, stay with the
-    accounts that existed when it started."""
+    """Accounts opened after a send began are not part of it: a send, and its
+    batches, stay with the accounts that existed when it started."""
     import time
 
     from datetime import UTC, datetime, timedelta

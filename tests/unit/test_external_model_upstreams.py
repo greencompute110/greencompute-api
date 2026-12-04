@@ -1,7 +1,7 @@
 """Externally-hosted models on the public OpenAI-compatible surface.
 
-Some models run on hardware the platform does not manage (the 48-GPU SGLang
-cluster). Routing them through the gateway -- rather than exposing a second,
+Some models run on hardware the platform does not manage. Routing them
+through the gateway -- rather than exposing a second,
 unmetered endpoint -- means they inherit API-key auth, the balance gate,
 per-token billing and the streaming path for free, and callers select them by
 `model` against ONE base URL, OpenRouter-style.

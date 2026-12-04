@@ -1,11 +1,9 @@
 """Tell the team before a TLS certificate on our own hosts expires.
 
-On 2026-11-20 the api/control/validator certificate expired. certbot's
-renewals had failed twice a day for 30 days (a duplicate nginx directive) and
-nothing said so, until every HTTPS call to the API failed. This checks the
-certificates nginx actually serves every few hours and alerts the team
-(infrastructure/alerts: the support inbox, plus Slack/Telegram when
-configured) when one is invalid, can't be checked, or has less than
+A failing certificate renewal is otherwise silent until the certificate
+expires. This checks the certificates nginx actually serves every few hours
+and alerts the team (infrastructure/alerts: the support inbox, plus
+Slack/Telegram when configured) when one is invalid, can't be checked, or has less than
 GREENCOMPUTE_TLS_WARN_DAYS (default 14) left. Let's Encrypt renews at 30 days
 left, so 14 means renewal has been failing for over two weeks.
 

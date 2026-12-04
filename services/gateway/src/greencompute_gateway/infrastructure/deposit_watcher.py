@@ -19,16 +19,33 @@ overlapping ticks, restarts and re-scans are safe.
 ## Whose payment is it?
 
 Deposit addresses are shared across users (we don't run an HD wallet), so
-the transfer itself doesn't say who it's for. In order:
+the transfer itself doesn't say who it's for. The rules live in
+`BillingService.resolve_deposit` (application/billing_service.py, the source
+of truth). In order:
 
-1. **Exact amount.** Every open invoice asks for a unique amount (a few extra
-   millionths, worth under a cent), so a transfer of exactly that amount is
-   that invoice's.
-2. **Verified wallet.** A sender whose owner proved control by signing a
+0. A payment from a sanctioned wallet is never credited, whatever it matches.
+1. **Exact amount** of an open invoice. Every open invoice asks for a unique
+   amount (a few extra millionths, worth under a cent), so a transfer of
+   exactly that amount is that invoice's.
+2. Exact amount of an invoice that expired within LATE_PAYMENT_WINDOW,
+   credited at the value when it arrived.
+3. **Verified wallet.** A sender whose owner proved control by signing a
    message gets the value of whatever they sent, invoice or not.
-3. **Small overpayment.** Up to 5% over exactly one open invoice's amount.
-4. Otherwise the deposit stays **unmatched**: the payer can claim it by
+4. **Near an invoice.** Not the exact amount, but every open or recently
+   expired invoice it could be for (TOLERANT_MATCH: 50%-200% of what arrived)
+   is one customer's, so that customer is credited what arrived.
+5. Otherwise the deposit stays **unmatched**: the payer can claim it by
    verifying the sending wallet, or an admin assigns it.
+
+## Treasury buybacks
+
+The same Bittensor scan records SN110 alpha arriving at the treasury wallet:
+every SubtensorModule.StakeAdded for that wallet on the netuid, except in an
+extrinsic where the wallet only moved its own stake (_treasury_alpha_in).
+Holdings are read as AlphaV2 shares / TotalHotkeySharesV2 x TotalHotkeyAlpha
+(read_treasury_holdings). The wallet is published in GET /platform/revenue
+(`treasury.wallet`) once that page is published, so these events can be
+rechecked on chain.
 
 ## State
 
@@ -75,16 +92,15 @@ log = logging.getLogger(__name__)
 
 # How many blocks to scan in a single tick, per chain. ETH ≈ 12s/block,
 # so 200 blocks ≈ 40min of catch-up per tick. Base ≈ 2s/block, so it gets
-# 1000 (≈33min): at 200 a few hours' outage took longer to catch up than the
+# 1000 (≈33min): at 200, a few hours behind took longer to catch up than the
 # default RPC keeps logs for. TAO ≈ 12s/block, same as ETH.
 MAX_BLOCKS_PER_TICK = 200
 _MAX_BLOCKS_PER_TICK = {"base": 1000}
 
 # The default public RPCs only serve eth_getLogs for recent blocks
 # (base-rpc.publicnode.com: the last ~10,000, about 5.5 hours; older ranges
-# get HTTP 403). A watcher left further behind than this, e.g. by an outage,
-# can never read its next range again: it was stuck for five days after the
-# 2026-10-14 outage. Past this lag a failed range may be skipped, but only
+# get HTTP 403). A watcher left further behind than this can never read its
+# next range again. Past this lag a failed range may be skipped, but only
 # when the deposit addresses provably received nothing in it (see
 # _nothing_received).
 STRANDED_AFTER_BLOCKS = {"eth": 1500, "base": 9000}
@@ -615,8 +631,9 @@ def _stray_alpha(
     as (event_idx, our_address, alpha_rao (0 if unknown), sender,
     extrinsic_idx, why): "wrong_subnet:<netuid>" (alpha of another subnet,
     which our price doesn't value) or "unvalued" (no StakeAdded to read the
-    amount from). Until 2026-11 these were dropped with at most a log line:
-    the sender's money arrived and nobody, staff or customer, could find it."""
+    amount from). Each is recorded as a deposit with status "stray"
+    (BillingService.record_stray_deposit) so staff and the sender's payment
+    check can find it; it is never credited."""
     added: dict[object, list[tuple[str, int, int]]] = {}
     moved: list[tuple[int, object, str, str, int]] = []
     for idx, ev in enumerate(events):
@@ -903,8 +920,7 @@ def scan_bittensor(repo: BillingRepository) -> int:
     Returns deposits credited.
 
     Runs every tick, invoice or not, reading each block once for both
-    currencies. (It used to run only while an invoice was open, so its cursor
-    sat still between invoices and fell months behind.)"""
+    currencies, so its cursor keeps moving between invoices."""
     try:
         from substrateinterface import SubstrateInterface
     except ImportError:

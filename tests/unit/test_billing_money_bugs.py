@@ -1,4 +1,4 @@
-"""Regression tests for the three money bugs from the 2026-06-10 review.
+"""Regression tests for three billing bugs.
 
 1. Miner-reported token counts were trusted raw — an inflated usage block
    drained the caller's balance and inflated the miner's own accrual, while

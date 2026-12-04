@@ -1,4 +1,4 @@
-# nginx on the validator host (.88)
+# nginx on the validator host
 
 Beyond the per-site files (api/control/validator, `model-addresses/`):
 
@@ -8,13 +8,12 @@ Beyond the per-site files (api/control/validator, `model-addresses/`):
   (room for the long model-address host names). It must be in nginx.conf
   itself, not conf.d: certbot's nginx plugin adds its own copy to nginx.conf's
   `http` block unless one is there already, and a second copy in conf.d makes
-  its reload fail ("directive is duplicate"). That silently broke every
-  api/control/validator renewal from 2026-10-21 until the certificate expired
-  on 2026-11-20; the gateway's TLS watch (application/tls_watch.py) now alerts
-  14 days before any of our certificates expires.
+  its reload fail ("directive is duplicate"), and certificate renewals fail
+  with it. The gateway's TLS watch (application/tls_watch.py) alerts 14 days
+  before any of the certificates expires.
 - `/etc/nginx/nginx.conf`: `worker_processes 16;` and `worker_rlimit_nofile 8192;`
-  instead of `worker_processes auto;`. The host has 256 cores, so `auto` started
-  256 workers and every reload failed with "Too many open files" while old and
-  new workers overlapped (the model-address certificate job reloads nginx).
+  instead of `worker_processes auto;`. On a many-core host `auto` starts one
+  worker per core, and reloads can fail with "Too many open files" while old and
+  new workers overlap (the model-address certificate job reloads nginx).
 
 Always `nginx -t` before `systemctl reload nginx`.

@@ -1,4 +1,4 @@
-"""Fleets (#13 keep N running, #3/#31 start N as GPUs free up): the fleet loop
+"""Fleets (keep N running; start N as GPUs free up): the fleet loop
 fills a target count of rentals from one workload, replaces members that stop
 (under the same name), waits when GPUs, credit or key limits run out, never
 replaces a paused member, and pauses itself if members keep failing."""
@@ -63,7 +63,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(cp, "placement_preview", cap.preview)
     monkeypatch.setattr(cp, "create_deployment", create)
     wl = cp.repository.upsert_workload(WorkloadSpec(**WorkloadCreateRequest(
-        name="miner", image="img", kind="pod",
+        name="worker", image="img", kind="pod",
         requirements={"gpu_count": 1, "min_vram_gb_per_gpu": 24, "cpu_cores": 1, "memory_gb": 1,
                       "supported_gpu_models": ["rtx4090"]},
     ).model_dump()).model_copy(update={"owner_user_id": "ann"}))
@@ -71,7 +71,7 @@ def world(tmp_path, monkeypatch):
 
 
 def _create(w, **body):
-    body = {"workload_id": w.wl.workload_id, "target": 3, "name_prefix": "miner", **body}
+    body = {"workload_id": w.wl.workload_id, "target": 3, "name_prefix": "worker", **body}
     return fleets.create_fleet(w.gw, user_id="ann", key_id=body.pop("key_id", None), admin=False, body=body)
 
 
@@ -90,21 +90,21 @@ def _set(w, deployment_id, state, **kw):
 def test_a_fleet_fills_its_target_with_named_members(world):
     f = _create(world)
     v = _view(world, f.fleet_id)
-    assert sorted(m["name"] for m in v["members"]) == ["miner-01", "miner-02", "miner-03"]
+    assert sorted(m["name"] for m in v["members"]) == ["worker-01", "worker-02", "worker-03"]
     assert v["status"] == "3 of 3 started; 0 running." and v["state"] == "active"
     assert v["usd_per_hour_at_target"] == 1.2  # 3 × $0.40
     names = {world.cp.repository.get_deployment(m["deployment_id"]).name for m in v["members"]}
-    assert names == {"miner-01", "miner-02", "miner-03"}  # what the pods see as GC_DEPLOYMENT_NAME
+    assert names == {"worker-01", "worker-02", "worker-03"}  # what the pods see as GC_DEPLOYMENT_NAME
 
 
 def test_a_stopped_member_is_replaced_under_the_same_name(world):
     f = _create(world)
-    second = next(m for m in _view(world, f.fleet_id)["members"] if m["name"] == "miner-02")
+    second = next(m for m in _view(world, f.fleet_id)["members"] if m["name"] == "worker-02")
     _set(world, second["deployment_id"], DeploymentState.FAILED)
     fleets.reconcile(world.gw, f.fleet_id)
     live = [m for m in _view(world, f.fleet_id)["members"] if m["state"] not in ("failed", "terminated")]
-    assert sorted(m["name"] for m in live) == ["miner-01", "miner-02", "miner-03"]
-    assert next(m for m in live if m["name"] == "miner-02")["deployment_id"] != second["deployment_id"]
+    assert sorted(m["name"] for m in live) == ["worker-01", "worker-02", "worker-03"]
+    assert next(m for m in live if m["name"] == "worker-02")["deployment_id"] != second["deployment_id"]
 
 
 def test_no_free_gpu_means_wait_and_fill_later(world):
@@ -179,8 +179,8 @@ def test_lowering_the_target_stops_extras_not_ready_ones_first(world):
         _set(world, m["deployment_id"], DeploymentState.READY)  # 01 and 02 running, 03 still starting
     fleets.update_fleet(world.gw, f.fleet_id, user_id="ann", admin=False, body={"target": 2})
     states = {m["name"]: m["state"] for m in _view(world, f.fleet_id)["members"]}
-    assert states["miner-03"] == "terminated"
-    assert states["miner-01"] == states["miner-02"] == "ready"
+    assert states["worker-03"] == "terminated"
+    assert states["worker-01"] == states["worker-02"] == "ready"
 
 
 def test_the_keys_rental_limit_is_respected(world):
@@ -218,7 +218,7 @@ def test_stopping_a_fleet_stops_its_rentals_unless_asked_not_to(world):
 
 def test_a_deleted_fleet_is_gone_from_lists_and_by_id(world):
     """DELETE used to stop a fleet but leave it listed for a week, and a
-    second DELETE answered 200 (external review, Nov 2026)."""
+    second DELETE answered 200."""
     f = _create(world, target=1)
     other = _create(world, target=1, name_prefix="other")
     v = fleets.view(world.gw, fleets.stop_fleet(world.gw, f.fleet_id, user_id="ann", admin=False, keep_running=False))
@@ -232,7 +232,7 @@ def test_a_deleted_fleet_is_gone_from_lists_and_by_id(world):
         with pytest.raises(KeyError):
             again()
     # Its name prefix is free again.
-    assert _create(world, target=1).name_prefix == "miner"
+    assert _create(world, target=1).name_prefix == "worker"
 
 
 def test_delete_over_http_answers_404_the_second_time(world, monkeypatch):
@@ -291,8 +291,8 @@ def test_fleets_need_the_rentals_scope():
     assert required_scope("GET", "/platform/fleets") == "read"
 
 
-def test_default_prefixes_are_pool_friendly():
-    assert fleets.default_prefix("My miner!") == "My-miner"
+def test_default_prefixes_are_valid_names():
+    assert fleets.default_prefix("My worker!") == "My-worker"
     assert fleets.default_prefix("__") == "rig"
 
 
@@ -301,7 +301,7 @@ def test_two_fleets_of_one_workload_never_share_names(world):
                             body={"workload_id": world.wl.workload_id, "target": 1})
     b = fleets.create_fleet(world.gw, user_id="ann", key_id=None, admin=False,
                             body={"workload_id": world.wl.workload_id, "target": 1})
-    assert a.name_prefix != b.name_prefix and a.name_prefix.startswith("miner-")
+    assert a.name_prefix != b.name_prefix and a.name_prefix.startswith("worker-")
     with pytest.raises(fleets.FleetError, match="already uses the name_prefix"):
         _create(world, name_prefix=a.name_prefix)
 
@@ -417,7 +417,7 @@ def test_a_lock_not_taken_is_not_released():
     assert calls == ["SELECT pg_try_advisory_lock(:k)"]
 
 
-# --- review follow-ups: money and concurrency ---------------------------------
+# --- money and concurrency -----------------------------------------------------
 
 
 def test_the_fleet_only_starts_what_the_balance_covers_an_hour_of(world):
@@ -451,7 +451,7 @@ def test_start_n_once_keeps_names_of_members_that_ran(world):
         _set(world, m["deployment_id"], DeploymentState.TERMINATED, ready_at=fleets._now())
     fleets.update_fleet(world.gw, f.fleet_id, user_id="ann", admin=False, body={"target": 3})
     names = sorted(m["name"] for m in _view(world, f.fleet_id)["members"])
-    assert names == ["miner-01", "miner-02", "miner-03"]  # not a second miner-01
+    assert names == ["worker-01", "worker-02", "worker-03"]  # not a second worker-01
 
 
 def test_a_member_started_but_not_recorded_is_adopted(world):
@@ -459,7 +459,7 @@ def test_a_member_started_but_not_recorded_is_adopted(world):
 
     f = _create(world, target=2)
     stray = world.cp.repository.create_deployment(DeploymentRecord(
-        workload_id=world.wl.workload_id, owner_user_id="ann", name="miner-05"))
+        workload_id=world.wl.workload_id, owner_user_id="ann", name="worker-05"))
     fleets.reconcile(world.gw, f.fleet_id)
     v = _view(world, f.fleet_id)
     assert stray.deployment_id in {m["deployment_id"] for m in v["members"]}
@@ -574,7 +574,7 @@ def _two_paused(world, *, replace=True):
 
 
 def test_a_keep_n_running_fleet_resumes_its_members_paused_at_a_spend_limit(world, capped):
-    """The reviewer's case: 2 members paused at the cap; once the spending has
+    """2 members paused at the cap; once the spending has
     left the window they are resumed, not replaced."""
     f, ids = _two_paused(world)
     fleets.reconcile(world.gw, f.fleet_id)
@@ -648,7 +648,7 @@ def _save(world, deployment_id, keep=True):
 
 
 def test_a_saved_member_is_never_deleted_for_a_full_machine(world, capped, monkeypatch):
-    """The reviewer's probe: a saved member, its machine's report still says
+    """A saved member, its machine's report still says
     no room (stale): it is kept, pass after pass, and resumed once the
     machine has room."""
     from greencompute_control_plane.application.services import MachineFull
@@ -749,7 +749,7 @@ def test_a_member_already_being_resumed_is_not_stopped(world, capped, monkeypatc
 
 
 def test_deleting_or_expiring_the_capped_key_does_not_lift_its_cap(world, capped):
-    """The reviewer's probe: a fleet whose key's limit paused its members;
+    """A fleet whose key's limit paused its members;
     the key is deleted (or expires); the window ages out: nothing resumes,
     the fleet pauses as it does for a deleted key."""
     from datetime import UTC, datetime, timedelta

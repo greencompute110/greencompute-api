@@ -1,5 +1,4 @@
-"""Green Compute as an MCP server (external API user, request #26: "every
-agent user has to write their own integration").
+"""Green Compute as an MCP server, so an agent needs no integration of its own.
 
 POST /mcp speaks the Model Context Protocol's Streamable HTTP transport,
 statelessly: each JSON-RPC request gets one JSON reply, notifications get 202,
@@ -398,7 +397,7 @@ TOOLS: list[dict[str, Any]] = [
                      "exit code and the end of its output. Waits at most timeout_seconds (120); longer jobs: run them "
                      "in the background with their own log."),
      "inputSchema": {"type": "object", "properties": {
-         **_ID, "command": {"type": "string", "description": "e.g. `nvidia-smi` or `./update.sh && pkill -f miner`."},
+         **_ID, "command": {"type": "string", "description": "e.g. `nvidia-smi` or `pip install -U vllm`."},
          "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 120}},
          "required": ["deployment_id", "command"]}},
     {"name": "alert_when_free", "title": "Alert when free", "handler": t_alert_when_free, "readOnly": False,

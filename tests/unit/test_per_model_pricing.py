@@ -1,10 +1,7 @@
 """Per-model inference pricing.
 
-The flat $0.20/$0.60 rate is sized for 7B-class models that run on ONE GPU
-($0.70/hr, >1k tok/s => ~3x margin). Kimi K3 pins 72 GPUs for a single replica,
-so on the flat rate it billed $0.60 per 1M output tokens against a measured
-cost of ~$162 — publishing it to the catalog created a live ~270x-underwater
-SKU reachable by 219 API keys.
+The flat $0.20/$0.60 rate is sized for 7B-class models on one GPU. A
+multi-GPU model needs its own rate, so it never falls back to the default.
 """
 from greencompute_protocol import inference_cost_cents, rates_for_model
 from greencompute_protocol.billing_rates import (
@@ -16,16 +13,13 @@ from greencompute_protocol.billing_rates import (
 MTOK = 1_000_000
 
 
-def test_kimi_k3_undercuts_the_market_reference():
-    """$2.00 in / $10.00 out — ~33% below the $3.00/$15.00 every other K3
-    provider charges, and below the cheapest endpoint anywhere (Morph,
-    $2.90/$14.00). Deliberate positioning: cheapest K3 on the market, on 100%
-    renewable consumer GPUs."""
+def test_kimi_k3_rate():
+    """$2.00 in / $10.00 out."""
     assert inference_cost_cents(MTOK, 0, model="kimi-k3") == 200      # $2.00
     assert inference_cost_cents(0, MTOK, model="kimi-k3") == 1000     # $10.00
-    # must stay under the cheapest commercial endpoint to keep the claim true
+    # stays under $2.90 / $14.00 per 1M
     inp, out = rates_for_model("kimi-k3")
-    assert inp < 290 and out < 1400, "no longer the cheapest K3 available"
+    assert inp < 290 and out < 1400, "K3 rate above its ceiling"
 
 
 def test_vendor_prefixed_model_id_bills_the_same():
@@ -53,8 +47,8 @@ def test_omitting_the_model_is_backward_compatible():
 
 
 def test_k3_still_costs_far_more_than_the_7b_default():
-    """Guards the original mistake: K3 quietly billing at 7B rates. It pins 72
-    GPUs, so whatever the headline price, it must never fall back to $0.60."""
+    """Guards the original mistake: K3 quietly billing at 7B rates. It spans
+    many GPUs, so it must never fall back to $0.60."""
     k3_out = rates_for_model("kimi-k3")[1]
     assert k3_out >= 10 * INFERENCE_OUTPUT_CENTS_PER_MTOK
 

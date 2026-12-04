@@ -8,19 +8,18 @@ coldkey. That extrinsic emits, among others:
     StakeAdded(destination_coldkey, hotkey, tao_equivalent, alpha, netuid, fee)
 
 StakeTransferred's amount is TAO, not alpha, so the credit must come from
-StakeAdded. The fixtures below are the real events of a $5 alpha top-up on
-mainnet (block 9174691, 2026-09-29) that was never credited because the
-scanner read the TAO figure. (The credit/dedup machinery is shared with
-scan_bittensor and covered by test_crypto_deposits.)
+StakeAdded. The fixtures below have the shape of a mainnet alpha top-up's
+events. (The credit/dedup machinery is shared with scan_bittensor and
+covered by test_crypto_deposits.)
 """
 from greencompute_gateway.infrastructure.deposit_watcher import (
     _alpha_deposits,
     _extract_alpha_transfer,
 )
 
-OUR = "5FFzLoiNKzXVgG4Rvr4wR2NeuymvFZTptCujX6abGPaUgqwN"
-SENDER = "5H3CPzYJnjQKxsM8QGWnMZMwn8h641fW34jqhBy84KpLnNR8"
-HOTKEY = "5GKH9FPPnWSUoeeTJp19wVtd84XqFW4pyK2ijV2GsFbhTrP1"
+OUR = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"  # //Alice
+SENDER = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"  # //Bob
+HOTKEY = "5FLSigC9HGRKVhB9FiEo4Y3koPsNmBmLJbpXg2mp1hXcS59Y"  # //Charlie
 ADDRS = {OUR}
 NETUID = 110
 
@@ -29,15 +28,15 @@ def _ev(event, attributes, xidx=5):
     return {"module_id": "SubtensorModule", "event_id": event, "attributes": attributes, "extrinsic_idx": xidx}
 
 
-def _real_topup(xidx=5):
+def _topup(xidx=5):
     return [
         _ev("StakeAdded", [OUR, HOTKEY, 16_486_440, 985_006_000, NETUID, 0], xidx),
         _ev("StakeTransferred", [SENDER, OUR, HOTKEY, NETUID, NETUID, 16_486_440], xidx),
     ]
 
 
-def test_real_mainnet_topup_is_valued_in_alpha_not_tao():
-    deposits = _alpha_deposits(_real_topup(), ADDRS, NETUID)
+def test_an_alpha_topup_is_valued_in_alpha_not_tao():
+    deposits = _alpha_deposits(_topup(), ADDRS, NETUID)
     # 0.985006 alpha (in rao) was invoiced and received; 16,486,440 rao is its TAO value.
     assert deposits == [(1, OUR, 985_006_000, SENDER, 5)]
 

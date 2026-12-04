@@ -1,25 +1,28 @@
-"""The network report: what const (Bittensor) asked subnet 110 to publish,
-shown the way the subnet's owner wants it shown.
+"""The network report: what subnet 110 publishes about its GPUs and its
+revenue, and how each is shown.
 
 1. GPUs: what the network has, by type and by farmer (GPU provider, under
    an anonymous label, "Farmer A"). Two kinds of capacity: machines on the
-   on-demand marketplace, which report to the network (measured), and
-   machines rented under a contract (bare metal, by the month), which staff
-   record from the signed contract (declared).
+   on-demand marketplace, which report to the network (reported: each
+   machine's node agent sends its GPU model and count in requests signed
+   with the miner hotkey), and machines rented under a contract (bare
+   metal, by the month), which staff record from the signed contract
+   (declared).
 2. Revenue, per period (settings.period: quarter by default), in four
    streams: gamma, contracts, card and crypto. Staff see it as two flows:
    the normal flow (what came in through the website, each currency on its
    own: card, USDC, USDT, TAO, alpha, and gamma apart from them) and
-   contracts (direct deals the sales team makes, for a month, two months, a
-   quarter and so on).
-3. Buybacks: revenue is bought back as SN110 alpha that is burned. A payment
-   in gamma already is one (the customer burned alpha to mint it). The rest
-   (contracts, card, crypto) is bought back by the owner after each period
-   ends: mint gamma with that much TAO and spend it at our own service,
-   which the gamma watcher records (gamma_spends, kind "treasury"). So: to
-   buy back = the non-gamma revenue of completed periods; bought back =
-   what the treasury spent; and all of it can be checked on chain as
-   GammaSpent at our service hotkey.
+   contracts (direct deals, for a month, two months, a quarter and so on).
+3. Buybacks, two kinds. A treasury buyback is SN110 alpha that reaches the
+   treasury wallet on chain (by add-stake, or a stake transfer in) and is
+   kept there, not burned, valued at what it cost (application/treasury.py).
+   Gamma is bought back and burned: a payment in gamma already is one (the
+   customer burned alpha to mint it), and gamma spent at our own service
+   from treasury keys counts too (gamma_spends, kind "treasury"). The
+   buyback is the two together. Revenue not paid in gamma falls due for
+   buyback when its period ends; treasury buybacks and treasury gamma count
+   against it. Both can be checked on chain: the treasury wallet's stake,
+   and GammaSpent at our service hotkeys.
 4. Farmers are paid in USD on their contract's terms, per monthly statement.
 
 There are two public pages, each with a switch of its own, and nothing is
@@ -28,15 +31,14 @@ public until staff turn that switch on:
   and who supplies them, and no money at all;
 - revenue and buybacks (settings.revenue_published; GET /platform/revenue):
   the money, and no GPU counts.
-They are kept apart on purpose (the owner's call): GPU numbers are there to
+They are kept apart on purpose: GPU numbers are there to
 show the network has the GPUs people want, not to be read beside revenue.
 Neither switch moves the other page. Settings saved when the two were one
 page have one switch: read back, revenue is as public as the report was,
 and the first save writes that down.
 
-How much the public report says about GPUs (the owner's call: enough to
-show the network has the GPUs people want, not a figure to divide revenue
-by):
+How much the public report says about GPUs (enough to show the network
+has the GPUs people want, not a figure to divide revenue by):
 - settings.gpu_detail "bands" (default): counts rounded DOWN to a band
   ("20+"), never up; farmers by label with their GPU types and a share of
   capacity rounded down to 5% ("50%+"), no counts. "exact": the real
@@ -45,8 +47,16 @@ by):
 - settings.show_gpu_hours (default off): GPU-hours and compute charged.
 A farmer's share is its share of capacity valued at the list rental price
 of each GPU (protocol GPU_RATE_CENTS_PER_HOUR; a type with no list price
-is valued at its contract's own rate): what an incentive by GPU capacity
-would follow.
+is valued at its contract's own rate). This share is a display figure, not
+the miners' weights. It counts every listed machine, online or not, with no
+probe factor, and values a contract GPU at its own contract's rate. The
+audit's incentive is `capacity_audit.incentive` in the validator's signed
+epoch report (GET
+https://validator.green-compute.com/validator/v1/capacity-audit; the full
+report is at /validator/v1/audit/reports/{epoch_id}). It is computed by
+services/validator domain/capacity.py `incentive` and recomputed by
+greencompute-audit, and `incentive.in_use` says whether the weights set
+that epoch followed it.
 
 What counts as revenue (settings.revenue_basis):
 - "paid" (default): money customers paid in. Ledger top-ups that came from a
@@ -58,16 +68,17 @@ What counts as revenue (settings.revenue_basis):
 Both are always computed; the basis says which one the headline and the
 buyback use. Contract revenue is the payments staff recorded, on the day
 each was received, on either basis. Gamma counts when it is credited: gamma
-that is waiting for the weekly gamma limit (application/gamma.py) is revenue
-in the week it is credited.
+that is waiting to be credited (application/gamma.py) is revenue in the
+week it is credited.
 
-Anyone may see the revenue once the report is published, in US dollars:
+Anyone may see the revenue once it is published (settings.revenue_published),
+in US dollars:
 the total and its two flows (split by what it was paid in only when
 settings.show_currencies is on), and the contracts (settings.show_contracts)
 with their term, GPU type and what was received, never a GPU count or the
-notes. A contract goes by the title staff gave it (the owner asked for
-the real titles, 3 December 2026); with settings.show_contract_names off
-it goes by a label ("Contract A") and its title stays with staff.
+notes. A contract goes by the title staff gave it; with
+settings.show_contract_names off it goes by a label ("Contract A") and its
+title stays with staff.
 
 What the public report holds back, so that nobody polling it can read a
 payment the moment it lands or how many GPUs are rented right now:
@@ -77,8 +88,9 @@ payment the moment it lands or how many GPUs are rented right now:
 - farmers appear under their labels, never by name, and never with their
   revenue; what farmers were paid shows only when
   settings.show_farmer_payments is on, and then only for statement months
-  that ended before the period in progress; contracts are never listed,
-  only their total per period.
+  that ended before the period in progress; contracts are listed only
+  while settings.show_contracts is on, and never with a GPU count or the
+  notes.
 Buybacks already made and gamma spent on chain are public on the chain
 itself, so those are current.
 
@@ -136,8 +148,8 @@ DEFAULT_SETTINGS = {
     # reads as `published` did; every save writes a true or false.
     "revenue_published": None,
     # The subnet's treasury wallet (a Bittensor address), shown on the
-    # revenue page: what a treasury buyback is checked against. "" until the
-    # owner gives it. Its purchases of SN110 alpha are read from the chain
+    # revenue page: what a treasury buyback is checked against. "" until it
+    # is set. Its purchases of SN110 alpha are read from the chain
     # (application/treasury.py).
     "treasury_wallet": "",
     # The day the money figures count from; "" for all time (the totals).
@@ -158,23 +170,26 @@ DEFAULT_SETTINGS = {
     "public_through": "week",
     # Whether the public report lists the contracts (the term, the GPU type,
     # what was received, what was bought back from it and, while it runs,
-    # the estimate of what is still to be bought back). The owner asked for
-    # the estimate (2 December 2026); with what was bought back it adds up
-    # to what the contract is worth.
+    # the estimate of what is still to be bought back). With what was
+    # bought back it adds up to what the contract is worth.
     "show_contracts": True,
     # Whether a listed contract goes by the title staff gave it ("Multi GPU
-    # contract with ..."), as the owner asked (3 December 2026). Off: by a
-    # label ("Contract A") only, and the title stays with staff.
+    # contract with ..."). Off: by a label ("Contract A") only, and the title
+    # stays with staff.
     "show_contract_names": True,
     # Whether the public report splits revenue by what it was paid in (card,
     # USDC, USDT, TAO, alpha, gamma). Off: totals in US dollars only, as the
     # other subnets' buyback pages give them. Staff always see the split.
     "show_currencies": False,
+    # The validator's capacity evidence uses the same listed rule.
     "listed_within_days": 30,
     "excluded_user_ids": [],
     # Whether the public report says what farmers were paid (totals only).
     "show_farmer_payments": False,
 }
+# How far ahead of our clock a machine's own report time may be and still be
+# believed; the same as the validator's capacity_evidence.CLOCK_AHEAD_SECONDS.
+CLOCK_AHEAD_SECONDS = 300
 PERIODS = ("week", "month", "quarter")
 # Periods listed at most, newest first: half a year of weeks, two years of
 # months, three years of quarters.
@@ -377,6 +392,9 @@ def _check_terms(terms) -> dict:
     # A contract miner's GPUs under contract, per model: bare metal it keeps
     # for the platform's contract customers. The validator's capacity audit
     # counts these as the miner's contract evidence. Staff set them.
+    # Staff enter them from the contract; nothing measures them. Each
+    # miner's resulting evidence is in every epoch's signed report
+    # (capacity_audit.miners[].evidence, GET /validator/v1/capacity-audit).
     from greencompute_gateway.infrastructure.analytics_repository import _gpu_key
 
     gpus = terms.get("contract_gpus") or {}
@@ -517,7 +535,12 @@ def update_farmer(session_factory, farmer_id: str, changes: dict) -> dict | None
 
 def assign_machine(session_factory, node_id: str, *, farmer_id="unset", hidden=None) -> dict | None:
     """Set a machine's farmer (None: unassigned) and/or whether it is left
-    out of the report. None when there is no such machine."""
+    out of the report. None when there is no such machine.
+
+    This is also the validator's capacity evidence (services/validator
+    infrastructure/capacity_evidence.py). A hidden machine's GPUs leave its
+    miner's on-demand evidence. An assigned machine's GPUs count for that
+    provider's miner hotkey when the provider has one."""
     with session_scope(session_factory) as session:
         if session.get(NodeInventoryORM, node_id) is None:
             return None
@@ -559,7 +582,7 @@ def machines(session_factory, *, settings: dict | None = None, now: datetime | N
                 "node_id": node_id, "gpu_model": key, "label": label,
                 "gpu_count": int(payload.get("gpu_count") or 0),
                 "last_seen": seen.isoformat() if seen else None,
-                "online": seen is not None and now - seen <= online_within,
+                "online": seen is not None and -timedelta(seconds=CLOCK_AHEAD_SECONDS) <= now - seen <= online_within,
                 "farmer_id": owner.farmer_id if owner is not None else None,
                 "hidden": hidden,
                 "listed": recent and not hidden,
@@ -1452,7 +1475,7 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
                 "normal_usd": _usd(usd_cents - contract_cents),
                 "on_demand_usd": _usd(usd_cents - contract_cents),
                 **{f"{c}_usd": _usd(sum(paid.get(d, {}).get(c, 0) for d in days)) for c in CRYPTO},
-                # What the owner buys back for the period: on the paid basis
+                # What is to be bought back for the period: on the paid basis
                 # everything but the gamma; not worked out per period on the
                 # usage basis (gamma covers usage across periods).
                 "to_buy_back_usd": _usd(max(0, usd_cents - gamma_cents)) if basis == "paid" else None,
@@ -1500,18 +1523,18 @@ def _revenue(session_factory, settings: dict, now: datetime, *, public: bool = F
 
 
 def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
-    """Buybacks, as the owner defines them (1 December 2026):
+    """Buybacks:
     - treasury buyback: SN110 alpha that came to the treasury wallet and is
       kept there, whether the wallet bought it with TAO or it was bought
       elsewhere and transferred in (application/treasury.py), checked
       against that wallet on chain. A buyback, not a burn;
     - gamma: bought back AND burned. Revenue customers paid in gamma (they
-      burned alpha to mint it), plus any gamma the owner minted and spent at
-      our own service;
+      burned alpha to mint it), plus any gamma spent at our own service from
+      treasury keys;
     - buyback: the two together.
     Revenue not paid in gamma is ours to buy back, and falls due when its
-    period has ended; what the treasury bought (and any gamma the owner
-    spent) counts against it."""
+    period has ended; what the treasury bought (and any treasury gamma)
+    counts against it."""
     from greencompute_gateway.application import treasury
     from greencompute_gateway.application.gamma import last_block
 
@@ -1584,7 +1607,7 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
         "settle_now_cents": max(0, owed - ours),
         "settle_now_usd": _usd(max(0, owed - ours)),
         # The treasury wallet and what it bought: the reference for the
-        # treasury buyback. `wallet` is None until the owner gives it.
+        # treasury buyback. `wallet` is None until it is set.
         "treasury": {"wallet": wallet, "netuid": netuid, "tao": bought_totals["tao"],
                      "alpha": bought_totals["alpha"], "unvalued": bought_totals["unvalued"],
                      # What the wallet holds now and what that is worth now:
@@ -1603,13 +1626,19 @@ def _buybacks(session_factory, settings: dict, revenue: dict) -> dict:
             "service_hotkey": g.service_hotkey(),
             "service_hotkeys": g.service_hotkeys(),
             "spent_gamma": g.gamma_text(spent_raw),
-            "scope": "All gamma ever spent at our service hotkeys: customers' payments (credited, or waiting for "
-                     "the weekly gamma limit), gamma the owner spent here and any spends we refused to credit. "
-                     "It counts from the first spend, not from the report's start.",
+            "scope": "All gamma ever spent at our service hotkeys: customers' payments (credited, or waiting to "
+                     "be credited in a later week), gamma spent here from treasury keys and any spends we refused "
+                     "to credit. It counts from the first spend, not from the report's start.",
             "as_of_block": last_block(session_factory),
-            "how_to_check": "Treasury buybacks: SN110 alpha that came to the treasury wallet, by add-stake or by "
-                            "a stake transfer in. "
-                            "Gamma: SubtensorModule.GammaSpent(netuid, service hotkey, *) at any finalized block.",
+            "how_to_check": "Treasury buybacks: SubtensorModule.StakeAdded events with coldkey = the treasury wallet "
+                            "and netuid = 110, leaving out any extrinsic in which the wallet's own SN110 alpha left "
+                            "a position (StakeRemoved, StakeMoved, StakeSwapped, StakeTransferred or "
+                            "StakeAndHotkeyTransferred out). An entry of kind \"transferred\" came in by a stake "
+                            "transfer from `origin`. Entries with source \"chain\" give their block and tx_hash. "
+                            "Entries with source \"staff\" were entered by staff, not read from the chain; check "
+                            "them by their tx_hash where one is given. "
+                            "Gamma: SubtensorModule.GammaSpent(netuid, service hotkey, *) at any finalized block. "
+                            "The service hotkeys and the treasury's keys are listed at GET /gamma/spent.",
         },
     }
 
@@ -1859,9 +1888,16 @@ def _on_chain(latest: dict | None, whitelisted: set[str] | frozenset = frozenset
     """What the public report says of it, once a miner has written a
     commitment: per miner the provider's label, its hotkey and uid, what it
     committed, what of that is verified, and the verdict. What a miner wrote
-    is public on chain, so it is given exactly, whatever `gpu_detail` is;
-    but only that and the audit's answer to it: never the evidence (our
-    machines and contracts), a name or a machine."""
+    is public on chain, so it is given exactly, whatever `gpu_detail` is.
+    This page gives only that and the audit's answer to it: no evidence,
+    name or machine beside a provider's label. The full audit, with each
+    miner's evidence and the incentive, is in the validator's signed epoch
+    report (GET https://validator.green-compute.com/validator/v1/capacity-audit
+    and /validator/v1/audit/reports/{epoch_id}). Its SHA256 is the Raw32
+    field of the validator hotkey's Commitments.CommitmentOf entry on netuid
+    110. greencompute-audit recomputes the verdicts and the incentive from
+    the report's own figures. The evidence itself is the validator's record,
+    which the auditor cannot measure."""
     audit = (latest or {}).get("audit") or {}
     everyone = [m for m in audit.get("miners") or [] if isinstance(m, dict)]
     # Only the network's own miners (the providers' and ours) are listed. A

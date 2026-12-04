@@ -1,6 +1,6 @@
 """A new wallet account's first-week limits (2 rentals at once, $50 of spend
-per 24 hours) also end once it has paid in $20 in crypto (owner decision,
-2026-11-17): crypto top-ups credited to it (the ledger), by the watchers or
+per 24 hours) also end once it has paid in $20 in crypto: crypto top-ups
+credited to it (the ledger), by the watchers or
 staff assigning one, without the alpha bonus, never a staff credit or a card
 payment. A confirmed email still ends them, and so does the end of the week."""
 from datetime import UTC, datetime, timedelta

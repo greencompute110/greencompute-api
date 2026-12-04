@@ -123,7 +123,7 @@ class GatewayRepository:
     def get_user_by_username(self, username: str) -> UserRecord | None:
         # `username` carries a UNIQUE index (ix_users_username). register_user
         # uses this to find a free username before INSERT so a duplicate display
-        # name never 500s the signup (which left users with a null greenfApiKey).
+        # name never fails the signup.
         if not username:
             return None
         with session_scope(self.session_factory) as session:
@@ -471,6 +471,10 @@ class GatewayRepository:
         )
 
     # --- GPU capacity overrides (admin-controlled cluster size) ---------
+    # The counts replace the measured ones only in the admin view of GET
+    # /platform/v1/gpu-pool. They never set the public `availability` state,
+    # and the network report (/platform/report) and the validator's capacity
+    # audit never read them.
 
     def list_gpu_capacity_overrides(self) -> list[GpuCapacityOverride]:
         with session_scope(self.session_factory) as session:

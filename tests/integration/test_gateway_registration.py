@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from greencompute_gateway.application.services import GatewayService
 from greencompute_gateway.infrastructure.repository import GatewayRepository
 from greencompute_control_plane.application.services import ControlPlaneService
@@ -7,7 +9,10 @@ from greencompute_builder.infrastructure.repository import BuilderRepository
 from greencompute_protocol import (
     APIKeyCreateRequest,
     BuildRequest,
+    CapacityUpdate,
     DeploymentUpdateRequest,
+    Heartbeat,
+    NodeCapability,
     UserProfileUpdateRequest,
     UserRegistrationRequest,
     UserSecretCreateRequest,
@@ -15,6 +20,15 @@ from greencompute_protocol import (
     WorkloadShareCreateRequest,
     WorkloadUpdateRequest,
 )
+
+
+def _one_free_machine(gateway) -> None:
+    """A create is refused at once when nothing can place it: give the control
+    plane one live machine with free GPUs."""
+    node = NodeCapability(hotkey="m", node_id="n1", gpu_model="rtx4090", gpu_count=8, available_gpus=8,
+                          vram_gb_per_gpu=24, cpu_cores=64, memory_gb=256)
+    gateway.control_plane.update_capacity(CapacityUpdate(hotkey="m", nodes=[node]))
+    gateway.control_plane.record_heartbeat(Heartbeat(hotkey="m"))
 
 
 def test_gateway_registers_user_and_persists_api_key():
@@ -33,6 +47,9 @@ def test_gateway_persists_product_foundation_entities():
     shared_db = "sqlite+pysqlite:///:memory:"
     gateway = GatewayService(repository=GatewayRepository(database_url=shared_db, bootstrap=True))
     gateway.control_plane = ControlPlaneService(ControlPlaneRepository(database_url=shared_db, bootstrap=True))
+    # Enough credit for an hour of any GPU: the balance gate has its own tests.
+    gateway._billing_repo = SimpleNamespace(get_balance=lambda _user_id: 10_000)
+    _one_free_machine(gateway)
 
     owner = gateway.register_user(UserRegistrationRequest(username="owner", email="owner@example.com"))
     peer = gateway.register_user(UserRegistrationRequest(username="peer", email="peer@example.com"))
@@ -111,7 +128,8 @@ def test_gateway_build_visibility_and_workload_metadata():
     owner_images = gateway.list_builds(user_id=owner.user_id)
     peer_images = gateway.list_builds(user_id=peer.user_id)
     assert {item.build_id for item in owner_images} == {private_build.build_id, public_build.build_id}
-    assert {item.build_id for item in peer_images} == {public_build.build_id}
+    # Own builds only: a build flagged public is not listed to other users.
+    assert peer_images == []
     assert gateway.get_build(private_build.build_id, user_id=peer.user_id) is None
     assert gateway.get_build(private_build.build_id, user_id=owner.user_id) is not None
 
@@ -139,6 +157,9 @@ def test_gateway_workload_and_deployment_product_policy():
     shared_db = "sqlite+pysqlite:///:memory:"
     gateway = GatewayService(repository=GatewayRepository(database_url=shared_db, bootstrap=True))
     gateway.control_plane = ControlPlaneService(ControlPlaneRepository(database_url=shared_db, bootstrap=True))
+    # Enough credit for an hour of any GPU: the balance gate has its own tests.
+    gateway._billing_repo = SimpleNamespace(get_balance=lambda _user_id: 10_000)
+    _one_free_machine(gateway)
 
     owner = gateway.register_user(UserRegistrationRequest(username="owner2", email="owner2@example.com"))
     peer = gateway.register_user(UserRegistrationRequest(username="peer2", email="peer2@example.com"))
@@ -200,7 +221,7 @@ def test_gateway_workload_and_deployment_product_policy():
         },
         user_id=owner.user_id,
     )
-    assert deployment.deployment_fee_usd == 1.2
+    assert deployment.deployment_fee_usd == 0.0  # there is no deployment fee; the field stays for clients
     assert deployment.fee_acknowledged is False
     assert deployment.warmup_state == "pending"
 
@@ -214,7 +235,7 @@ def test_gateway_workload_and_deployment_product_policy():
         actor_user_id=owner.user_id,
     )
     assert updated_deployment.requested_instances == 3
-    assert updated_deployment.deployment_fee_usd == 1.8
+    assert updated_deployment.deployment_fee_usd == 0.0
     assert updated_deployment.fee_acknowledged is True
 
     try:

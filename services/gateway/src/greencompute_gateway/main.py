@@ -183,7 +183,7 @@ class _RequestContext:
     and a caller hanging up mid-stream left the inner answer stream (with
     its in-flight slot, its node connection and its billing) suspended in a
     reference cycle until the garbage collector ran, minutes to hours later.
-    Nothing in this app's stack may be a BaseHTTPMiddleware (review H1)."""
+    Nothing in this app's stack may be a BaseHTTPMiddleware."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -248,6 +248,9 @@ def api_index() -> dict:
 
     It used to be a bare 404, so the only way in was guessing /docs. Every link
     here is public and needs no key.
+
+    This gateway sets no weights: the validator sets them from its signed
+    capacity audit (links under `verify`), which greencompute-audit recomputes.
     """
     return {
         "name": "Green Compute API",
@@ -262,6 +265,11 @@ def api_index() -> dict:
         "auth": "Authorization: Bearer <api key> -- create one at https://www.green-compute.com/settings",
         "wallet_sign_in": "No account yet? POST /platform/auth/wallet/challenge, sign the message with your "
                           "wallet, POST /platform/auth/wallet/verify: an API key, no email needed",
+        "verify": {
+            "capacity_audit": "https://validator.green-compute.com/validator/v1/capacity-audit",
+            "audit_reports": "https://validator.green-compute.com/validator/v1/audit/reports",
+            "audit_signing_key": "https://validator.green-compute.com/validator/v1/audit/hotkey.pub",
+        },
     }
 
 

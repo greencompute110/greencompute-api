@@ -1,7 +1,7 @@
 """Treasury buybacks: SN110 alpha that the subnet's treasury wallet buys with
 TAO and keeps.
 
-The owner's rules (1 December 2026):
+The rules:
 - the treasury wallet is public, on the revenue page, and it is what a
   treasury buyback is checked against: every purchase is an add-stake by
   that wallet on our subnet, visible on chain;
@@ -9,8 +9,8 @@ The owner's rules (1 December 2026):
   AND burned (minting gamma burns the alpha it buys);
 - the buyback figure is the two together: treasury buyback + gamma.
 
-What counts (the owner, 2 December 2026): alpha that comes to the treasury
-wallet on our subnet, however it comes:
+What counts: alpha that comes to the treasury wallet on our subnet, however
+it comes:
 - "bought": the wallet stakes TAO for it (an add-stake, or a swap in from
   another subnet's alpha);
 - "transferred": it was bought elsewhere and sent to the wallet
@@ -42,7 +42,10 @@ and kept in key-value state (`save_holdings`, `holdings`): shown beside
 the buybacks, never added to them.
 
 The wallet is a setting of the report (network_report settings
-`treasury_wallet`). Nobody at Green Compute holds its key.
+`treasury_wallet`). The gateway stores only its address, never a key.
+What the watcher records (source "chain") are on-chain events for that
+coldkey, each with its block and transaction; entries staff add are marked
+source "staff".
 """
 from __future__ import annotations
 

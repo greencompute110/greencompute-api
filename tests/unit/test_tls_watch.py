@@ -1,5 +1,5 @@
 """The TLS certificate watch: alerts before a certificate on our own hosts
-expires (the 2026-11-20 api/control/validator outage), once a day per host,
+expires, once a day per host,
 not on a single unreachable check, and covers model addresses once their
 deployment has been ready for an hour."""
 import ssl
@@ -156,12 +156,12 @@ def test_unreachable_alerts_only_after_three_checks_in_a_row(sf):
 
 
 def test_model_addresses_ready_for_an_hour_are_watched(sf):
-    model(sf, "llama-3-1-8b-7fb157.inference.green-compute.com")
+    model(sf, "llama-3-1-8b-abc123.inference.green-compute.com")
     model(sf, "new-model-aaaaaa.inference.green-compute.com", ready_minutes_ago=10)
     model(sf, "stopped-bbbbbb.inference.green-compute.com", state="stopped")
     model(sf, "pending-cccccc.inference.green-compute.com", state="pending", ready_minutes_ago=None)
     hosts = tw.watched_hosts(sf, NOW)
-    assert hosts == [*tw.DEFAULT_HOSTS, "llama-3-1-8b-7fb157.inference.green-compute.com"]
+    assert hosts == [*tw.DEFAULT_HOSTS, "llama-3-1-8b-abc123.inference.green-compute.com"]
 
 
 def test_hosts_setting_replaces_the_defaults(sf, monkeypatch):
@@ -169,7 +169,7 @@ def test_hosts_setting_replaces_the_defaults(sf, monkeypatch):
     assert tw.watched_hosts(sf, NOW) == ["api.example.com", "b.example.com"]
 
 
-# --- review fixes -------------------------------------------------------------
+# --- edge cases ---------------------------------------------------------------
 
 def test_one_bad_host_never_stops_the_others_alerts(sf):
     model(sf, "ok-model-aaaaaa.inference.green-compute.com")

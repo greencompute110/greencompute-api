@@ -67,8 +67,8 @@ def test_long_or_odd_names_still_make_a_valid_label():
     ("my-model", None, "my-model"),
 ])
 def test_the_label_is_a_short_form_of_the_model_name(name, model_id, label):
-    wid = "7fb157eb-aa8c-4fbb-8aae-7bd3587114a5"
-    assert default_ingress_label(name, wid, 6, model_identifier=model_id) == f"{label}-7fb157"
+    wid = "abc123ef-0000-4000-8000-000000000001"
+    assert default_ingress_label(name, wid, 6, model_identifier=model_id) == f"{label}-abc123"
 
 
 def test_catalog_models_get_a_hashed_id_not_part_of_the_word_catalog():
@@ -118,9 +118,9 @@ def hosts(monkeypatch):
 
 
 def test_owner_sees_the_model_address_not_the_box(hosts):
-    dep = DeploymentRecord(workload_id="w-model", endpoint="http://217.138.104.12:8007/inference/d1")
+    dep = DeploymentRecord(workload_id="w-model", endpoint="http://203.0.113.12:8007/inference/d1")
     assert routes._deployment_out(dep, admin=False)["endpoint"] == f"https://llama-abc123.{ZONE}/v1"
-    assert routes._deployment_out(dep, admin=True)["endpoint"] == "http://217.138.104.12:8007/inference/d1"
+    assert routes._deployment_out(dep, admin=True)["endpoint"] == "http://203.0.113.12:8007/inference/d1"
 
 
 def test_rentals_keep_their_ssh_endpoint(hosts):

@@ -2,8 +2,8 @@
 dollars at the price of the moment it arrived: what the revenue report's
 crypto figures are read from, so anyone can check them against the wallets.
 
-The owner's rule (2 December 2026): revenue is what reached the billing
-wallets, in the dollars it was worth when it did. Not what an account was
+The rule: revenue is what reached the billing wallets, in the dollars it
+was worth when it did. Not what an account was
 credited (a credit can carry a bonus, be made by hand days later at another
 price, or be moved from one account to another), and never what the coins
 are worth now.

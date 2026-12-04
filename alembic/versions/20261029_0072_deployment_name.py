@@ -1,7 +1,7 @@
 """deployments.name
 
 A renter's name for a deployment (letters, digits, "." "_" "-", up to 48),
-passed to a pod as GC_DEPLOYMENT_NAME, e.g. as a mining pool's worker name.
+passed to a pod as GC_DEPLOYMENT_NAME, e.g. as a job or worker name.
 Existing rows: NULL.
 
 Revision ID: 20261029_0072

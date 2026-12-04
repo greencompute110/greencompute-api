@@ -1,7 +1,5 @@
-"""No made-up prices. When archive.minersunion.ai stopped resolving (10 Nov
-2026), the alpha price fell back to a fixed $5 and the deposit watcher stopped.
-A price that can't be read is now "unknown": invoices are refused, deposits
-wait, and several endpoints can be listed."""
+"""No made-up prices. A price that can't be read is "unknown": invoices are
+refused, deposits wait, and several endpoints can be listed."""
 from __future__ import annotations
 
 import sys
@@ -139,7 +137,7 @@ def test_the_watcher_tries_each_endpoint_and_stays_quiet_when_none_answers(monke
     assert "no endpoint could scan" in caplog.text and "Traceback" not in caplog.text
 
 
-# --- review round 1 ----------------------------------------------------------------
+# --- zero prices, old blocks and a held cursor -------------------------------------
 
 
 def test_a_zero_price_is_no_price(monkeypatch):
@@ -249,7 +247,7 @@ def test_a_missing_price_holds_the_cursor_without_touching_its_timestamp(chain, 
     assert len(sent) == 1
 
 
-# --- review round 2 ----------------------------------------------------------------
+# --- lagging and stalled endpoints -------------------------------------------------
 
 
 def _deposit_refs(svc):

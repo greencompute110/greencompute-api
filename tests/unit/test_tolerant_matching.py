@@ -1,8 +1,7 @@
 """A payment that isn't an invoice's exact amount is still credited when it
 plainly belongs to one customer: every open or recently expired invoice
-within 50%-200% of it is theirs. "Credit what arrived; never refuse a payment
-for its size", as the review team asked (11 USDT against a customer's two $10
-invoices sat unmatched for two days). Several customers' invoices fitting
+within 50%-200% of it is theirs. What arrived is credited, and a payment is
+never refused for its size. Several customers' invoices fitting
 still waits for a person."""
 from datetime import UTC, datetime, timedelta
 

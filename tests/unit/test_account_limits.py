@@ -1,5 +1,4 @@
-"""Account-wide limits (external API user, request #19: "spend caps per account
-and per API key ('stop everything at $X')"). The customer may cap what the
+"""Account-wide limits. The customer may cap what the
 whole account, every key together, spends in any 24 hours and how many
 rentals it has running at once. At the spend cap new rentals and paid model
 requests are refused and running rentals stop, the same way as at a key's
@@ -535,7 +534,7 @@ def test_on_postgres_both_migrations_set_a_short_lock_timeout_first():
 
 
 def test_paused_pods_storage_does_not_keep_the_account_at_its_cap(db):
-    """The reviewer's case: a $2 cap, two saved pods paused at it, and only
+    """A $2 cap, two saved pods paused at it, and only
     their storage charges left in the window: there is room again."""
     _account(db.sf, spend_cents=200)
     pods = [_rental(db.sf, state="suspended"), _rental(db.sf, state="suspended")]
@@ -546,7 +545,7 @@ def test_paused_pods_storage_does_not_keep_the_account_at_its_cap(db):
 
 
 def test_storage_alone_never_blocks_resuming_under_a_key_s_limit(db):
-    """The reviewer's case: a key with a $1 limit whose paused pod has only
+    """A key with a $1 limit whose paused pod has only
     storage charges in the window: the owner can resume it."""
     from greencompute_gateway.application.services import GatewayService
 

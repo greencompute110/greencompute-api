@@ -923,8 +923,8 @@ class ValidatorRepository:
         unit, so when we decide to rebuild it, EVERY rank row must actually
         leave the active set. Otherwise the dead ranks keep their nodes marked
         busy, placement can never find free hardware, and the replica is
-        deadlocked in a permanent rebuild loop (observed on the fleet
-        2026-07-30). The row still persists as `terminated`, so history is kept.
+        deadlocked in a permanent rebuild loop. The row still persists as
+        `terminated`, so history is kept.
         """
         from datetime import UTC, datetime
 

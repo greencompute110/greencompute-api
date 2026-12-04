@@ -1,12 +1,3 @@
-from greencompute_protocol import (
-    ChatCompletionChoice,
-    ChatCompletionMessage,
-    ChatCompletionRequest,
-    ChatCompletionResponse,
-    DeploymentRecord,
-)
-
-
 class NoReadyDeploymentError(RuntimeError):
     """No deployment can take this request. As such (not one of the kinds
     below): the model has one starting, so it is worth retrying shortly
@@ -35,24 +26,3 @@ class ModelUnavailableError(NoReadyDeploymentError):
     check fails, its machine stopped reporting, or (a shared model) no
     replica is up yet. The platform brings one back; retry after
     Retry-After (503 model_unavailable)."""
-
-
-class InferenceRouter:
-    def render_chat_response(
-        self, request: ChatCompletionRequest, deployment: DeploymentRecord
-    ) -> ChatCompletionResponse:
-        prompt = request.messages[-1].content if request.messages else ""
-        return ChatCompletionResponse(
-            model=request.model,
-            deployment_id=deployment.deployment_id,
-            routed_hotkey=deployment.hotkey,
-            choices=[ChatCompletionChoice(
-                index=0,
-                message=ChatCompletionMessage(
-                    role="assistant",
-                    content=f"greencompute-response: {prompt}",
-                ),
-                finish_reason="stop",
-            )],
-        )
-

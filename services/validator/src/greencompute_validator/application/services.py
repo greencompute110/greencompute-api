@@ -58,9 +58,8 @@ def _flux_excluded_gpu_models() -> set[str]:
     """GPU models that Flux must NOT auto-assign catalog inference to.
 
     Defaults to the A4000: it has 16 GB VRAM and cannot run the 24 GB-class
-    catalog models (vLLM OOMs at load), and the internal A4000 box is reserved
-    for manual model-deploy testing — Flux placing replicas there caused an
-    infinite fail/cooldown/respawn loop. Override with
+    catalog models (vLLM OOMs at load), so a replica placed there would fail,
+    cool down and be placed again in a loop. Override with
     GREENCOMPUTE_FLUX_EXCLUDE_GPU_MODELS (comma-separated, e.g. "a4000,a2000")."""
     raw = os.getenv("GREENCOMPUTE_FLUX_EXCLUDE_GPU_MODELS", "a4000")
     return {m.strip().lower() for m in raw.split(",") if m.strip()}
@@ -241,6 +240,12 @@ class ValidatorService:
         provided — append the scorecard vector to scorecard_history so audits
         can replay exactly what drove this epoch's weights.
 
+        Which rule set an epoch's weights is in its audit report:
+        capacity_audit.incentive.in_use true means incentive.weights, otherwise
+        the scorecards. In a scorecard, capacity_weight is the GPUs x VRAM the
+        miner's nodes declare, utilization comes from the GPUs they report
+        free, and probe outcomes scale reliability and performance.
+
         `netuid` defaults to GREENCOMPUTE_BITTENSOR_NETUID (16 on testnet,
         110 on mainnet) — pass explicitly only if you're cross-publishing."""
         if netuid is None:
@@ -252,6 +257,8 @@ class ValidatorService:
         for hotkey, nodes in sorted(self.repository.list_node_capabilities().items()):
             if not nodes:
                 continue
+            # Miners join by application: an approved application adds its
+            # hotkey to the whitelist (config.py `whitelist_enabled`).
             if validator_settings.whitelist_enabled and not self.repository.is_whitelisted(hotkey):
                 logger.info("skipping non-whitelisted miner %s", hotkey)
                 continue
@@ -366,7 +373,8 @@ class ValidatorService:
         logger.info("[chain commit] calling set_weights for %s uids", len(uids))
         commit = self._chain.set_weights(uids, weights)
         logger.info("[chain commit] set_weights returned ok=%s", commit is not None)
-        self.metrics.increment("chain.weights.committed")
+        if commit is not None:
+            self.metrics.increment("chain.weights.committed")
         return commit
 
     def _commit_weight_map_to_chain(self, weights: dict[str, float]) -> ChainWeightCommit | None:
@@ -389,7 +397,8 @@ class ValidatorService:
             return None
         logger.info("[chain commit] calling set_weights for %s uids (by audited capacity)", len(uids))
         commit = self._chain.set_weights(uids, values)
-        self.metrics.increment("chain.weights.committed")
+        if commit is not None:
+            self.metrics.increment("chain.weights.committed")
         return commit
 
     # --- GPU capacity on chain: commitments and their audit ---
@@ -552,9 +561,11 @@ class ValidatorService:
 
     # --- Audit (Chutes-style per-epoch signed reports) ---
 
-    # Bittensor tempo — 360 blocks for most subnets including both of ours
-    # (netuid 16 on testnet + netuid 110 on mainnet). At ~12s block time
-    # this is one epoch / weight-setting window ≈ 72 min.
+    # An audit epoch is the validator's own 360-block grid: it ends at a block
+    # divisible by 360 (epoch_id = "<netuid>-<that block>"), which is not the
+    # chain's own tempo boundary. Its probes are those recorded in the last
+    # 360 x 12 s + 10 min of wall-clock time, so consecutive reports can share a
+    # probe.
     AUDIT_EPOCH_LENGTH = 360
 
     @classmethod
@@ -573,10 +584,15 @@ class ValidatorService:
         netuid: int | None = None,
     ) -> AuditReport:
         """Build a canonical per-epoch audit report and anchor its SHA256
-        on-chain via Commitments.set_commitment. The ScoreEngine formula,
-        probe data, scorecards, and weight snapshot in the report are
-        sufficient for an independent auditor (greencompute-audit) to replay
-        our math and verify we didn't fudge weights."""
+        on-chain via Commitments.set_commitment. An independent auditor
+        (greencompute-audit) recomputes each scorecard's final_score from the
+        components in the report and checks the weight snapshot against them.
+        The components themselves are the validator's: capacity_weight is the
+        GPUs x VRAM the miner's nodes declare, and reliability/performance use
+        a probe window of score_probe_lookback_days (7 by default), longer than
+        the probes listed here. When capacity_audit.incentive.in_use is true,
+        the weights are incentive.weights, which the auditor recomputes in full
+        from the report."""
         import hashlib
         import json
 
@@ -614,8 +630,20 @@ class ValidatorService:
             rows = session.scalars(
                 _select(ScoreCardHistoryORM)
                 .where(ScoreCardHistoryORM.epoch_id == epoch_id)
-                .order_by(ScoreCardHistoryORM.hotkey.asc())
+                .order_by(
+                    ScoreCardHistoryORM.hotkey.asc(),
+                    ScoreCardHistoryORM.computed_at.asc(),
+                    ScoreCardHistoryORM.id.asc(),
+                )
             ).all()
+            # Only the scorecards behind the published snapshot: weights may be
+            # computed more than once in an epoch.
+            if latest_snapshot is not None and any(
+                r.snapshot_id == latest_snapshot.snapshot_id for r in rows
+            ):
+                rows = [r for r in rows if r.snapshot_id == latest_snapshot.snapshot_id]
+            else:
+                rows = list({r.hotkey: r for r in rows}.values())
             scorecard_rows = [{
                 "hotkey": r.hotkey,
                 "capacity_weight": r.capacity_weight,
@@ -655,7 +683,9 @@ class ValidatorService:
         if capacity_audit is not None:
             # `weights_in_use` is of the weights by plain capacity
             # (`capacity_audit.weights`), which are never set any more: the
-            # weights that can be are `incentive.weights`.
+            # weights that can be are `incentive.weights`. `in_use` says the
+            # validator chose these weights for the epoch; whether they reached
+            # the chain is in SubtensorModule.Weights for the validator's uid.
             capacity_audit = {**capacity_audit, "weights_in_use": False}
             if isinstance(capacity_audit.get("incentive"), dict):
                 capacity_audit["incentive"] = {
@@ -674,13 +704,11 @@ class ValidatorService:
         # that already had to be fixed once in domain/chain.py, where the
         # loader's docstring documents it.
         #
-        # Live consequence before this fix: every audit report was signed by
-        # 5H1gEPqV… (derived from "/root/.bittensor/wallets/green-owner/
-        # hotkeys/default"), which is not a registered neuron on netuid 110,
-        # while set_weights and set_commitment correctly used 5CCf21ie… (uid 0).
-        # The on-chain SHA256 anchor was therefore always valid, but the
-        # signature and signer_hotkey fields were unverifiable against our real
-        # validator identity — to an auditor, an unknown signer.
+        # The signer must be the same hotkey that sets weights and anchors the
+        # report hash on chain, and the one GET /validator/v1/audit/hotkey.pub
+        # advertises, so an auditor can check signer_hotkey against the chain.
+        # A report signed by any other key cannot be checked against the
+        # validator hotkey auditors pin.
         signature = ""
         signer_hotkey = ""
         if self._chain and validator_settings.bittensor_wallet_path:
@@ -911,11 +939,10 @@ class ValidatorService:
                 })
                 cap = node_caps.get(state.node_id)
                 # Exclude configured GPU models from Flux catalog-inference
-                # placement (default: a4000). The internal A4000 test box has
-                # 16 GB VRAM — it can't run the 24 GB-class catalog models (OOM)
-                # and is reserved for manual testing, so Flux must never
-                # auto-assign inference replicas there. Manual/API deploys still
-                # work (they go through the scheduler, not Flux).
+                # placement (default: a4000). An A4000 has 16 GB VRAM — it can't
+                # run the 24 GB-class catalog models (OOM), so Flux never
+                # auto-assigns inference replicas there. Manual/API deploys
+                # still work (they go through the scheduler, not Flux).
                 gpu_model = (getattr(cap, "gpu_model", "") or "").lower() if cap else ""
                 if gpu_model and gpu_model in _flux_excluded_gpu_models():
                     continue
@@ -1165,8 +1192,8 @@ class ValidatorService:
         # (entry deleted, or edited back to single-node). This MUST run even when
         # there are no distributed entries left — an early return here orphaned
         # every rank of a deleted model: the containers kept running and holding
-        # GPUs with nothing left to reconcile them (observed on the fleet
-        # 2026-07-30). The single-node path has the equivalent sweep.
+        # GPUs with nothing left to reconcile them. The single-node path has the
+        # equivalent sweep.
         wanted = {e.model_id for e in entries}
         for replica_id, rows in group_by_replica(
             self.repository.list_distributed_replica_rows()
@@ -1453,12 +1480,22 @@ class ValidatorService:
         """Fire a canary chat-completion against the gateway and score the
         response.
 
-        A.5 hardening: the prompt is now **nonce-bearing** — we instruct the
-        miner to echo back a fresh random token. An honest miner serving the
-        actual model emits the nonce verbatim; a miner returning canned
-        responses or proxying to a cache/OpenAI key without the nonce gets
-        flagged as failed. The exact prompt + response SHA256 go into the
-        ProbeResult so independent auditors can re-verify the check."""
+        A.5 hardening: the prompt is **nonce-bearing** — the answer must start
+        with a fresh random token. That catches canned or cached answers. It
+        shows that a model answered this prompt just now (latency and
+        throughput are recorded); it does not show which model or hardware
+        served it: a backend that forwards the prompt elsewhere and echoes the
+        nonce would still pass. The exact prompt + response SHA256 go into the
+        ProbeResult so independent auditors can re-verify the check.
+
+        The canary goes through the validator's gateway by model name. The
+        gateway picks the replica (any ready, healthy replica of that model,
+        round robin, with failover to another replica), so the result is
+        recorded under `hotkey`, the hotkey it was meant for, and under that
+        hotkey's first node_id, which is not always the replica that answered.
+        When more than one miner serves the model, a probe tests that model's
+        pool of replicas, not one miner's machine. Pinning the probe to the
+        miner's own deployment is not built yet."""
         import hashlib
         import json
         import secrets

@@ -1,7 +1,5 @@
 """The public GPU pool says whether each GPU class can be deployed now, as a
-state, never how many: much of the capacity is rented by direct contract, so
-"14 of 16" would undersell it, and the owner keeps free counts private too
-("only 3 left"). Admins still see the counts."""
+state, never how many. Admins still see the counts."""
 from types import SimpleNamespace
 
 import pytest
@@ -66,8 +64,7 @@ def test_admin_still_sees_the_counts(pool, admin):
 def test_the_pool_counts_what_the_scheduler_can_place_not_the_raw_heartbeat(pool, monkeypatch, admin):
     """Node a's heartbeat says 6 free, but 5 are already reserved for
     deployments being placed, and node b is drained: the scheduler could hand
-    out 1 of the 8 it would use. Advertising 6 made 3 of 3 creates fail
-    (2026-10-22)."""
+    out 1 of the 8 it would use. Advertising 6 made 3 of 3 creates fail."""
     monkeypatch.setattr(routes.service, "schedulable_capacity", lambda: [(pool[0], 1)])
     assert _admin()["available_gpus"] == 1
     row = _public()
@@ -95,7 +92,7 @@ def test_drained_or_unhealthy_nodes_are_not_rentable(pool, monkeypatch):
 
 
 def test_an_override_never_changes_the_public_state(pool, monkeypatch, admin):
-    """Sales can set the admin view's numbers for contracted hardware, but a
+    """Admins can set the view's numbers for contracted hardware, but a
     public "available" from numbers no machine backs would put a Rent button
     on GPUs nobody can rent."""
     from contextlib import contextmanager

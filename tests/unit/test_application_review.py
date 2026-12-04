@@ -2,7 +2,7 @@
 policy over vision-model + registry assessments. The LLM and registry are faked
 so these tests pin the *policy*, not any network behaviour.
 
-Policy under test (product-owner decided): 100% renewable; REGO/GoO/REC/I-TRACK
+Policy under test: 100% renewable; REGO/GoO/REC/I-TRACK
 only; certificate in the applicant's business name; issued within 12 months;
 on-site generator (not grid purchase); leased hardware rejected; fully
 automated with a fail-closed default.

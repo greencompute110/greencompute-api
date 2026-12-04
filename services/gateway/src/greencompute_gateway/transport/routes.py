@@ -82,8 +82,8 @@ log = logging.getLogger(__name__)
 # --- Top-up amount bounds (single source of truth for UI + backend) --------
 # Keep the default minimum at $1 (don't reject existing low-value flows). The
 # UI references MIN_TOPUP_USD so the preset/custom-input minimum can never
-# drift from what the backend enforces (BILL-M3). MAX is env-overridable so
-# ops can raise it for a known big customer without a redeploy.
+# drift from what the backend enforces. MAX is env-overridable
+# (GREENCOMPUTE_MAX_TOPUP_USD) so it can be raised without a redeploy.
 MIN_TOPUP_USD = 5.0
 try:
     MAX_TOPUP_USD = float(os.environ.get("GREENCOMPUTE_MAX_TOPUP_USD", "50000"))
@@ -404,7 +404,7 @@ def register_user(
 # by asking for its challenges, and protects nothing the per-IP one doesn't.
 #
 # In production the host's network rewrites every incoming connection's source
-# to its gateway (172.16.110.1: nginx sees nothing else), so this is in effect
+# to one address (nginx sees nothing else), so this is in effect
 # one limit for the whole internet. Sized for that: high enough that a busy
 # launch or one noisy client can't lock everyone out of wallet sign-in, still
 # a cap on challenge rows and signature checks. Lower it per IP if the host
@@ -657,7 +657,7 @@ def set_verified_email(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# --- Account-wide limits (request #19: "stop everything at $X") ----------------------
+# --- Account-wide limits (a spend cap that stops everything) ----------------------
 
 _RAISE_LIMIT = ("raise or clear it with PUT /platform/account/limits (a full-access key) or under Settings > "
                 "Account limits")
@@ -1420,7 +1420,7 @@ def _create_workload(payload_data: dict, api_key) -> dict:
     # (e.g. gpu_count > 16) silently falls back to `dict` at parse time instead
     # of FastAPI's 422 — then re-validating here would raise an *uncaught*
     # ValidationError and surface as a 500. Catch it and return a clean 422 so
-    # clients see what they got wrong (this is what made `gpu_count:10` a 500).
+    # clients see what they got wrong.
     try:
         if template == "vllm":
             from greencompute_gateway.domain.templates import build_vllm_workload
@@ -1679,12 +1679,11 @@ def list_workload_shares(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
-#: Never serialised into a deployment object. A pod's SSH private key used to
-#: ride along on create/get/list/update/delete, so anything that logged API
-#: responses -- agent transcripts, proxies, CI output -- ended up storing
-#: long-lived credentials (reported by an external tester, 2026-10). The key is
-#: still available, deliberately, from GET /platform/deployments/{id}/ssh, which
-#: is owner/admin-gated and audit-logged per access.
+#: Never serialised into a deployment object, so anything that logs API
+#: responses (agent transcripts, proxies, CI output) never stores a
+#: long-lived credential. The key is available, deliberately, from
+#: GET /platform/deployments/{id}/ssh, which is owner/admin-gated and
+#: audit-logged per access.
 DEPLOYMENT_SECRET_FIELDS = {"ssh_private_key"}
 LIST_ERROR_CHARS = 500
 
@@ -1806,8 +1805,8 @@ def _create_deployment(payload: DeploymentCreateRequest, api_key) -> dict:
         raise HTTPException(status_code=403, detail={"message": str(exc), "code": "key_limit"}) from exc
     except NoCapacityError as exc:
         # 503 + Retry-After: "busy", as distinct from the 400 "never" above.
-        # `code` is for programs; `message` is for people. No free counts:
-        # the owner keeps those private, so the way out is the waitlist.
+        # `code` is for programs; `message` is for people. Free counts are not
+        # published, so the way out is the waitlist.
         raise HTTPException(
             status_code=503,
             detail={
@@ -2563,7 +2562,7 @@ def run_in_deployment(
                 headers={"Retry-After": "10"})
 
 
-# --- the browser terminal (request #34) ------------------------------------------
+# --- the browser terminal ------------------------------------------
 
 _HOST_HEADER = re.compile(r"[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")
 
@@ -3171,7 +3170,10 @@ def update_bare_metal_inquiry(
 
 # ---------------------------------------------------------------------------
 # GPU capacity overrides — admin-controlled cluster size, shown in the admin
-# view of the GPU pool only (the public sees availability from the scheduler)
+# view of the GPU pool only (the public sees availability from the scheduler).
+# It never reaches /platform/report, the validator's capacity audit or the
+# weights: those read the machines' own inventory reports (node_inventory)
+# and the contracts on file.
 # ---------------------------------------------------------------------------
 
 
@@ -3248,6 +3250,14 @@ def create_provider_server(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
+    """Install the node agent on a server over SSH. The hotkey must be on the
+    approved provider list (miner whitelist); the same list decides whose
+    machines count as on-demand evidence in the validator's capacity audit.
+    The node it sets up authenticates with a generated shared secret (HMAC),
+    which the control plane and validator accept only when
+    GREENCOMPUTE_MINER_HMAC_AUTH is on; by default they accept only requests
+    signed with the miner hotkey, as greencompute-node's own .env.example sets up.
+    """
     api_key = require_api_key(authorization, x_api_key)
     if api_key.user_id is None and not api_key.admin:
         raise HTTPException(status_code=403, detail="api key must be bound to a user")
@@ -3341,11 +3351,8 @@ def list_models(
             continue
         if workload.workload_id not in servable:
             continue
-        # `public` is the same visibility flag the model catalog uses. Without it
-        # this endpoint published every inference workload ever created -- 21 of
-        # 25 were internal test artifacts (ssrf-poc-workload, sqli-test2,
-        # file-env-leak...), which would have appeared in every customer's model
-        # picker in Cursor. A private model is listed only for the accounts
+        # Only workloads flagged `public` (the model catalog's visibility flag) are
+        # listed for everyone. A private model is listed only for the accounts
         # that may call it (its owner, and those it is shared with).
         if not getattr(workload, "public", False) and not service._user_can_access_workload(workload, api_key.user_id):
             continue
@@ -3818,6 +3825,11 @@ def public_pricing() -> dict:
     locks onto a deployment at placement, and model rates are resolved through
     the same `rates_for_model` the inference meter uses, for exactly the models
     /v1/models currently lists.
+
+    `cents_per_gpu_hour` is greencompute_protocol.GPU_RATE_CENTS_PER_HOUR, the
+    same list price the validator's capacity audit values a verified GPU at
+    (`capacity_audit.prices_cents_per_gpu_hour` in GET
+    https://validator.green-compute.com/validator/v1/capacity-audit).
     """
     from greencompute_protocol import (
         GPU_RATE_CENTS_PER_HOUR,
@@ -3828,7 +3840,7 @@ def public_pricing() -> dict:
 
     # How rented out each model is, from the scheduler's count (net of
     # reservations, on nodes it would use), as a state and never a number:
-    # the owner keeps fleet and free counts private. One snapshot gives
+    # fleet and free counts are not published. One snapshot gives
     # `online` (a node of the model exists), `availability` and
     # `available_now`, so they always agree with each other, with the GPU
     # pool, and with what a create is told.
@@ -3849,7 +3861,8 @@ def public_pricing() -> dict:
             "vram_gb": GPU_VRAM_GB.get(m),
             "cents_per_gpu_hour": GPU_RATE_CENTS_PER_HOUR[m],
             "usd_per_gpu_hour": round(GPU_RATE_CENTS_PER_HOUR[m] / 100, 2),
-            # An external API user had to work this out by hand (Oct 2026).
+            # The price paid in alpha, with alpha's top-up bonus applied, so
+            # clients needn't compute it.
             "usd_per_gpu_hour_paid_in_alpha": round(GPU_RATE_CENTS_PER_HOUR[m] / 100 / (1 + alpha_bonus), 4),
         })
     models = []
@@ -3938,7 +3951,7 @@ def public_status() -> dict:
     """Public -- whether each shared model can take requests right now, for
     the website's status page. No API key required.
 
-    Coarse states only, the owner's rule for anything public: never a count
+    Coarse states only, as for everything public: never a count
     (replicas, GPUs, miners, requests), a deployment id or a host. Liveness of
     the API itself is /healthz and /readyz.
     """
@@ -4481,7 +4494,7 @@ def billing_topup_crypto(
 @router.post("/platform/billing/webhook/stripe", include_in_schema=False)
 async def billing_stripe_webhook(request: Request) -> dict:
     """Stripe webhook — called by Stripe when a checkout session completes,
-    or when a charge is refunded / disputed (BILL-M1 Part B)."""
+    or when a charge is refunded / disputed."""
     from greencompute_gateway.infrastructure.stripe_client import (
         _payment_intent_id,
         verify_webhook_signature,
@@ -4497,14 +4510,14 @@ async def billing_stripe_webhook(request: Request) -> dict:
         session_data = event["data"]["object"]
         stripe_session_id = session_data["id"]
         # The completed session carries its PaymentIntent id — record it so a
-        # later refund/dispute can map back to this top-up (BILL-M1 Part B).
+        # later refund/dispute can map back to this top-up.
         payment_intent_id = _payment_intent_id(session_data.get("payment_intent"))
         # Gate the credit on a PAID session. `checkout.session.completed` can
         # fire with payment_status in {'unpaid','no_payment_required'} for
         # async/delayed payment methods — crediting then books money we never
         # captured. Only credit when paid/complete; otherwise leave the session
         # pending for the reconcile job or a later async_payment_succeeded
-        # event. confirm_stripe_payment is idempotent (BILL-C2), so a later
+        # event. confirm_stripe_payment is idempotent, so a later
         # async event after a borderline 'complete' is safe.
         payment_status = session_data.get("payment_status")
         # MUST be payment_status=='paid'. `status=='complete'` is true for EVERY
@@ -4522,7 +4535,7 @@ async def billing_stripe_webhook(request: Request) -> dict:
                 event_type, stripe_session_id, payment_status,
             )
     elif event_type in ("charge.refunded", "charge.dispute.created"):
-        # BILL-M1 Part B: reverse a prior top-up on a verified (signature-
+        # Reverse a prior top-up on a verified (signature-
         # checked above) refund or dispute. The event's `object` is a Charge
         # (refund) or a Dispute (chargeback); both carry the `payment_intent`,
         # which is our join key back to the originating checkout session — the

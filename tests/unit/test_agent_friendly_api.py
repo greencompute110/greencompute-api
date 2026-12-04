@@ -1,9 +1,5 @@
-"""Fixes from an external agent-driven evaluation (2026-10).
-
-A tester gave a fresh AI agent nothing but our homepage link and had it rent
-RTX 4090s through the API, then compared the run with Lium. Each test below
-pins one thing that agent tripped over. Most of them were invisible to a human
-using the dashboard, which is why none of them had coverage.
+"""Things an API-only agent needs, each pinned by a test below. Most of them
+are invisible to a human using the dashboard, so they need their own tests.
 """
 from types import SimpleNamespace
 
@@ -64,7 +60,7 @@ def _node(gpu_model):
 
 @pytest.mark.parametrize("requested", ["rtx-4090", "RTX 4090", "rtx_4090", "rtx4090"])
 def test_any_spelling_of_the_4090_schedules_onto_a_4090_node(requested):
-    # The tester's "rtx-4090" -- the exact string our supported-GPU endpoint
+    # An agent's "rtx-4090" -- the exact string our supported-GPU endpoint
     # returned -- never scheduled, because the scheduler compared strings.
     ranked = PlacementPolicy().rank_nodes(_workload([requested]), [_node("rtx4090")])
     assert [r.node.node_id for r in ranked] == ["n-rtx4090"]
@@ -212,12 +208,11 @@ def test_pricing_endpoint_matches_what_billing_charges(monkeypatch):
     assert body["currency"] == "USD"
 
 
-# --- 6. Only GPUs a usable node has are online (cold-agent test, 2026-10-09) --
+# --- 6. Only GPUs a usable node has are online ------------------------------
 #
-# The RTX 5090 cluster stopped reporting 47+ days earlier, but the price table
-# still listed the 5090 and an admin capacity override advertised 8 free. A
-# 5090 request passed validation and would have sat `pending` forever. "Online"
-# is now the scheduler's own node filter (`_schedulable_nodes`): stale,
+# A GPU type is online only when a node the scheduler would use has it; an
+# admin capacity override cannot make it so. "Online"
+# is the scheduler's own node filter (`_schedulable_nodes`): stale,
 # drained and unhealthy nodes are all offline, not "busy".
 
 
@@ -340,8 +335,7 @@ def test_deleting_a_workload_keeps_what_happened_to_its_deployments():
     """The status events and lease history stay, plus a final `deleted`
     snapshot of the deployment row (owner, the card it ran on, rate, fee,
     billing start, times), so a billing question or an incident about a
-    deleted model still has an answer. Deleting all of it left 10% of usage
-    records and recent charges with no deployment behind them (2026-10-29)."""
+    deleted model still has an answer."""
     from datetime import UTC, datetime
 
     from greencompute_control_plane.infrastructure.repository import ControlPlaneRepository
@@ -413,7 +407,7 @@ def test_deleting_a_workload_with_something_running_stops_it_first(monkeypatch):
 
 def test_pricing_shows_what_an_hour_costs_when_paid_in_alpha(monkeypatch):
     """$0.40/hr paid in alpha (credited 10% extra) costs $0.3636: shown next to
-    the listed price, so nobody has to work it out (external API user, #18)."""
+    the listed price, so nobody has to work it out."""
     import greencompute_gateway.transport.routes as routes
 
     monkeypatch.delenv("GREENCOMPUTE_PUBLIC_RENTAL_GPU_FAMILIES", raising=False)

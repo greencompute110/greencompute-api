@@ -1,4 +1,4 @@
-"""GET /platform/deployments/{id}/stats and /logs (request #17): relayed to
+"""GET /platform/deployments/{id}/stats and /logs: relayed to
 the node agent running the rental, with the node secret, size-capped."""
 import io
 import json
@@ -34,7 +34,7 @@ def relay(monkeypatch):
         return Reply(seen.get("body", json.dumps({"cpu_pct": 12.5, "gpus": [{"index": 0, "power_w": 441.2}]}).encode()))
     monkeypatch.setattr(routes, "require_api_key", lambda *a, **k: SimpleNamespace(user_id="u1", admin=False, key_id="k1"))
     monkeypatch.setattr(routes.service, "get_deployment", lambda *a, **k: dep)
-    monkeypatch.setattr(routes, "_lookup_miner_base_url", lambda hotkey: "http://172.16.10.12:8007")
+    monkeypatch.setattr(routes, "_lookup_miner_base_url", lambda hotkey: "http://192.0.2.12:8007")
     monkeypatch.setattr(routes.urllib_request, "urlopen", urlopen)
     monkeypatch.setenv("GREENCOMPUTE_INFERENCE_AUTH_SECRET", "node-secret")
     return dep, seen
@@ -44,7 +44,7 @@ def test_stats_come_from_the_node_with_its_secret(relay):
     dep, seen = relay
     out = routes.get_deployment_stats("d1", authorization="Bearer k", x_api_key=None)
     assert out["gpus"][0]["power_w"] == 441.2
-    assert seen["url"] == "http://172.16.10.12:8007/pods/d1/stats" and seen["auth"] == "node-secret"
+    assert seen["url"] == "http://192.0.2.12:8007/pods/d1/stats" and seen["auth"] == "node-secret"
 
 
 def test_stats_are_empty_when_the_node_doesnt_answer(relay):
@@ -190,12 +190,12 @@ def test_what_went_wrong_decides_whether_to_retry(relay, monkeypatch, outcome, s
 
 def test_the_relay_finds_the_box_by_node_not_by_the_shared_hotkey(relay, monkeypatch):
     dep, seen = relay
-    dep.node_id = "node-8x4090-001"
+    dep.node_id = "node-a"
     monkeypatch.setattr(routes.service.control_plane.repository, "node_api_base_url",
-                        lambda node_id: "http://172.16.10.24:8007" if node_id == "node-8x4090-001" else None,
+                        lambda node_id: "http://192.0.2.24:8007" if node_id == "node-a" else None,
                         raising=False)
     routes.get_deployment_stats("d1", authorization="Bearer k", x_api_key=None)
-    assert seen["url"] == "http://172.16.10.24:8007/pods/d1/stats"
+    assert seen["url"] == "http://192.0.2.24:8007/pods/d1/stats"
     dep.node_id = "node-unknown"  # a node that doesn't report its address yet: the hotkey's
     routes.get_deployment_stats("d1", authorization="Bearer k", x_api_key=None)
-    assert seen["url"] == "http://172.16.10.12:8007/pods/d1/stats"
+    assert seen["url"] == "http://192.0.2.12:8007/pods/d1/stats"

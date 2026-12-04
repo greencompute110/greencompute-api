@@ -162,7 +162,11 @@ def publish_weights(
 ) -> dict:
     """Admin — publish weight snapshot. netuid defaults to the configured
     GREENCOMPUTE_BITTENSOR_NETUID (16 on testnet, 110 on mainnet). Pass
-    `?netuid=110` to force mainnet publication in a mixed deployment."""
+    `?netuid=110` to force mainnet publication in a mixed deployment.
+
+    Recomputes weights by the same rule as the epoch worker (it takes no
+    weights as input). A publish from here is not tied to an epoch, so no audit
+    report covers it; the epoch worker's next set_weights supersedes it."""
     require_admin_api_key(authorization, x_api_key)
     effective = netuid if netuid is not None else validator_settings.bittensor_netuid
     try:
@@ -354,6 +358,14 @@ def check_registration(
 
 
 # --- Miner whitelist endpoints ---
+# Miners join by application: an approved application adds its hotkey to the
+# whitelist. With GREENCOMPUTE_WHITELIST_ENABLED on, only whitelisted hotkeys get
+# scorecards, and in the capacity audit only machines reporting under a
+# whitelisted hotkey count as operator evidence. Provider hotkeys come from the
+# provider records. The hotkeys are public at GET /validator/v1/whitelisted-miners;
+# labels and notes stay with staff (GET /validator/v1/whitelist, admin key). Which
+# hotkeys earned what is in each audit report (scorecards, capacity_audit.miners)
+# and on chain.
 
 
 @router.get("/validator/v1/whitelist")
@@ -854,7 +866,23 @@ def list_catalog(visibility: str | None = None) -> list[dict]:
 
 
 # ====================================================================
-# Audit — public endpoints for independent verifiers (greencompute-audit)
+# Audit — public endpoints for independent verifiers (greencompute-audit).
+# Verify it yourself:
+#  1. GET /validator/v1/audit/reports lists epochs (epoch_id = "<netuid>-<end block>").
+#     /validator/v1/audit/reports/{epoch_id} is the full report; sha256 of its
+#     report_json (json.dumps sort_keys=True, separators=(",",":"),
+#     ensure_ascii=False, UTF-8) equals report_sha256.
+#  2. On chain, Commitments.CommitmentOf(netuid, validator hotkey), read at the
+#     block that included chain_commitment_tx (archive node: it is overwritten
+#     each epoch), holds that sha256 as field 1, then the gca1 summary once a
+#     miner has committed.
+#  3. Each miner's gc1 capacity is Commitments.CommitmentOf(netuid, miner hotkey)
+#     at capacity_audit.block.
+#  4. /validator/v1/audit/hotkey.pub gives the sr25519 signer.
+#  5. greencompute-audit (`python -m audit --epoch <epoch_id>`) checks the hash,
+#     the anchor and the signature, and recomputes the capacity audit, the
+#     incentive and the scorecard weights from the report. The weights actually
+#     set are SubtensorModule.Weights(netuid, validator uid).
 # ====================================================================
 
 @router.get("/validator/v1/audit/reports")
@@ -912,9 +940,12 @@ def get_audit_commitment(epoch_id: str) -> dict:
 def get_capacity_audit() -> dict:
     """Public — the latest audit of the GPU capacity miners wrote on chain:
     per miner what it committed (`gc1`), what we could check it against,
-    what is verified and the verdict, and what weights by audited capacity
-    would be (`weights`; `weights_in_use` says whether they are). It is part
-    of that epoch's signed audit report, whose SHA256 is on chain: fetch
+    what is verified and the verdict, and the weights that follow it
+    (`incentive.weights`; `incentive.in_use` says whether this epoch's weights
+    were set from them, and while it is false the weights are the
+    scorecards'). `weights`/`weights_in_use` are the older plain-capacity
+    figures, kept for auditors and never set. It is part of that epoch's
+    signed audit report, whose SHA256 is on chain: fetch
     /validator/v1/audit/reports/{epoch_id} to check it."""
     report = service.repository.latest_capacity_audit()
     if report is None:
@@ -944,16 +975,16 @@ def get_whitelisted_miners() -> dict:
 @router.get("/validator/v1/audit/hotkey.pub")
 def get_audit_hotkey() -> dict:
     """Public — the validator's SS58 hotkey address. Auditors use this to
-    verify the ed25519 signature on each audit report. Same hotkey also
-    signs set_weights and set_commitment on-chain.
+    verify the sr25519 signature on each audit report (substrate
+    Keypair(ss58_address=...).verify over the canonical JSON: sort_keys,
+    separators (",", ":"), ensure_ascii=False, UTF-8). Same hotkey also signs
+    set_weights and set_commitment on-chain.
 
     MUST load the wallet with `_load_keypair_from_wallet_file`, matching how
     `generate_audit_report` signs. `Keypair.create_from_uri(path)` derives a
-    keypair from the PATH TEXT instead of opening the wallet, and this endpoint
-    previously did exactly that — advertising 5H1gEPqV… while the chain knew us
-    as 5CCf21ie… (uid 0). Signature checks still passed because the signing side
-    was wrong in the same way, so the two must ALWAYS be changed together:
-    fixing only one silently breaks every auditor's verification."""
+    keypair from the PATH TEXT instead of opening the wallet. This endpoint and
+    the signer must ALWAYS be changed together: changing only one silently
+    breaks every auditor's verification."""
     hotkey = ""
     try:
         chain = getattr(service, "_chain", None)

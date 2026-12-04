@@ -6,9 +6,8 @@ single-node model", which is every existing row.
 Why: `ModelCatalogEntry.multi_node` existed on the protocol model and was
 accepted by POST /validator/v1/catalog, but `upsert_catalog_entry` had no column
 to write it to — so the topology was silently DROPPED on save and the
-distributed reconciler never saw any distributed model to place. Caught by
-end-to-end testing on the fleet, not by unit tests (which exercised the pydantic
-model directly and never round-tripped through the DB).
+distributed reconciler never saw any distributed model to place. Unit tests that
+exercise the pydantic model without a DB round trip cannot catch this.
 
 Strictly additive: one nullable column, no backfill. Reversible.
 

@@ -1,10 +1,10 @@
-"""Regression tests for the 2026-06-10 review event-bus findings.
+"""Regression tests for event-bus resilience.
 
 A handler exception used to orphan the claimed delivery in 'processing'
 forever during normal operation: claim_pending only selects 'pending' rows
 and stale-recovery ran exclusively at startup — so one transient error
-wedged the deployment until the control-plane was restarted (hit live with
-a gpu_count=10 pod). process_pending_events now marks a raising event back
+wedged the deployment until the control-plane was restarted.
+process_pending_events now marks a raising event back
 to retryable-pending with backoff, parks it as terminally 'failed' once the
 attempt budget is spent, and the worker loop runs stale-recovery
 periodically as a backstop.

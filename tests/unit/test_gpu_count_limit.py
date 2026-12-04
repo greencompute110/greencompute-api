@@ -1,5 +1,5 @@
 """A 9-GPU pod was accepted at POST /platform/workloads (the docs say 8) and
-then failed with a misleading 503 no_capacity (external review, Nov 2026).
+then failed with a misleading 503 no_capacity.
 A rental runs on one machine, so asking for more GPUs than the largest
 registered machine has is a 422 naming the limit, at create."""
 from types import SimpleNamespace

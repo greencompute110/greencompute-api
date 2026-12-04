@@ -1,6 +1,6 @@
 import pytest
 
-from greencompute_protocol import NodeCapability, ProbeResult
+from greencompute_protocol import MinerWhitelistEntry, NodeCapability, ProbeResult
 from greencompute_validator.application.services import (
     InvalidProbeResultError,
     UnknownProbeChallengeError,
@@ -10,6 +10,8 @@ from greencompute_validator.infrastructure.repository import ValidatorRepository
 
 
 def test_probe_results_produce_weights_and_reject_invalid_submissions():
+    """Scorecard weights (GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT off): only
+    whitelisted hotkeys with probe results get a weight."""
     repository = ValidatorRepository(database_url="sqlite+pysqlite:///:memory:", bootstrap=True)
     validator = ValidatorService(repository)
     capability = NodeCapability(
@@ -23,6 +25,15 @@ def test_probe_results_produce_weights_and_reject_invalid_submissions():
         memory_gb=128,
     )
     validator.register_capability(capability)
+    # Only whitelisted hotkeys are scored (config.py whitelist_enabled, on by default).
+    repository.add_whitelist_entry(MinerWhitelistEntry(hotkey="miner-a"))
+    # miner-b has a machine and a passed probe but is not whitelisted: no weight.
+    validator.register_capability(capability.model_copy(update={"hotkey": "miner-b", "node_id": "node-b"}))
+    other = validator.create_probe("miner-b", "node-b")
+    validator.submit_probe_result(
+        ProbeResult(challenge_id=other.challenge_id, hotkey="miner-b", node_id="node-b", latency_ms=100.0,
+                    throughput=180.0, benchmark_signature="sig-b")
+    )
 
     challenge = validator.create_probe("miner-a", "node-a")
     scorecard = validator.submit_probe_result(
@@ -65,5 +76,6 @@ def test_probe_results_produce_weights_and_reject_invalid_submissions():
 
     assert scorecard.final_score > 0
     assert snapshot_one.weights["miner-a"] == scorecard.final_score
+    assert "miner-b" not in snapshot_one.weights
     assert snapshot_two.weights == snapshot_one.weights
     assert len(snapshots) == 2

@@ -22,6 +22,18 @@ jobs:
           repository: greencompute110/greencompute
           path: greencompute
 
+      # tests/unit/test_capacity_commitments.py runs the auditor's and the
+      # miner tool's code against the validator's format when these are present.
+      - uses: actions/checkout@v4
+        with:
+          repository: greencompute110/greencompute-audit
+          path: greencompute-audit
+
+      - uses: actions/checkout@v4
+        with:
+          repository: greencompute110/greencompute-node
+          path: greencompute-node
+
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
@@ -57,4 +69,4 @@ jobs:
       # terminal test drive the gateway's WebSocket client against a real server.
       - name: Unit tests
         working-directory: greencompute-api
-        run: uv run --package greencompute-gateway --with pytest --with cryptography --with substrate-interface --with websockets pytest tests/unit -q
+        run: uv run --package greencompute-gateway --with pytest --with cryptography --with substrate-interface --with websockets pytest tests/unit -q -rs

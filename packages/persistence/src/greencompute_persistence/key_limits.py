@@ -124,8 +124,8 @@ def key_rental_room(
 # for it, which is what abuse looks like too. For its first week the account
 # as a whole, every key together, may have only a few rentals running and
 # spend only so much a day, unless the website has since confirmed an email
-# for it or it has paid in enough in crypto (owner decision 2026-11-17:
-# money in is the vouching a wallet account can give). Env:
+# for it or it has paid in enough in crypto (money paid in is the vouching a
+# wallet account can give). Env:
 # GREENCOMPUTE_NEW_WALLET_MAX_RENTALS (2), GREENCOMPUTE_NEW_WALLET_DAILY_SPEND_USD
 # (50), GREENCOMPUTE_NEW_WALLET_DAYS (7), GREENCOMPUTE_NEW_WALLET_LIFT_DEPOSIT_USD
 # (20).
@@ -293,7 +293,7 @@ def new_account_room(
 
 # --- The account's own limits ---------------------------------------------------
 # Any customer may set limits for the whole account, every key together
-# (request #19: "stop everything at $X"): spend in any 24 hours, counted as
+# ("stop everything at $X"): spend in any 24 hours, counted as
 # account_spend_cents counts it, and rentals running at once. Opt-in; NULL is
 # no limit. For a new wallet account the stricter of its own setting and the
 # first-week default above applies.

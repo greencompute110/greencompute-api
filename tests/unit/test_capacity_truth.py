@@ -1,14 +1,10 @@
 """One answer to "how many GPUs can be rented right now", and a create that
 fails at once when it is zero.
 
-An external API user ran 13 rentals through the API (Oct 2026). The site and
-`available_now` said cards were free while every create failed with "no
-compatible miner capacity", and each failure took ~10 scheduler retries to
-surface. The pool was summing the miners' raw heartbeat over every non-stale
-node; the scheduler subtracts committed reservations and skips drained,
-unhealthy and cooling-down nodes. Now both read the same function, and the
-gateway refuses a create (503 + Retry-After) that the scheduler could not
-place this instant.
+The pool and the scheduler read the same count: free GPUs net of committed
+reservations, skipping drained, unhealthy and cooling-down nodes. The gateway
+refuses a create (503 + Retry-After) that the scheduler could not place this
+instant.
 """
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace

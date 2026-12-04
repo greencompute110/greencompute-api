@@ -2,9 +2,8 @@
 trailing window, not all-time, so a miner with a rough bring-up that has been
 healthy recently isn't penalized forever.
 
-Repro of the 2026-06-19 ops report: a hotkey sat at reliability 0.12 because
-~5.5k lifetime readiness failures + 60% lifetime success floored the score,
-even though the last 7 days were 99.9% clean.
+Example: a hotkey with many lifetime readiness failures and 60% lifetime
+success would be floored for ever, even though its last 7 days were clean.
 """
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4

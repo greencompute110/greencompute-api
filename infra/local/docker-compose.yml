@@ -96,6 +96,10 @@ services:
     volumes:
       - ../../../:/workspace
     environment:
+      # Local development only: the node agents here sign with a shared secret,
+      # and their hotkeys are on no whitelist.
+      GREENCOMPUTE_MINER_HMAC_AUTH: "true"
+      GREENCOMPUTE_WHITELIST_ENABLED: "false"
       GREENCOMPUTE_CORS_ALLOW_ORIGINS: ${GREENCOMPUTE_CORS_ALLOW_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
@@ -128,6 +132,10 @@ services:
     volumes:
       - ../../../:/workspace
     environment:
+      # Local development only: the node agents here sign with a shared secret,
+      # and their hotkeys are on no whitelist.
+      GREENCOMPUTE_MINER_HMAC_AUTH: "true"
+      GREENCOMPUTE_WHITELIST_ENABLED: "false"
       GREENCOMPUTE_CORS_ALLOW_ORIGINS: ${GREENCOMPUTE_CORS_ALLOW_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
       GREENCOMPUTE_DB_BOOTSTRAP: "false"

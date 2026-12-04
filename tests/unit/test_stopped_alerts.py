@@ -1,4 +1,4 @@
-"""An email when a running rental stops by itself (request #36): one per
+"""An email when a running rental stops by itself: one per
 customer per pass, never for their own stops or for starts that failed."""
 from datetime import UTC, datetime, timedelta
 
@@ -40,7 +40,7 @@ def test_rentals_that_die_while_running_are_one_email_per_customer(cp):
     sf = cp.repository.session_factory
     mail = Mail()
     assert sa.stopped_once(sf, mail, now=LATER) == 0  # first pass: starts from now
-    a1, a2, b1 = _dep(cp, "ann", "rig-01"), _dep(cp, "ann", "rig-02"), _dep(cp, "bob", "box")
+    a1, a2, b1 = _dep(cp, "ann", "job-01"), _dep(cp, "ann", "job-02"), _dep(cp, "bob", "box")
     for d in (a1, a2, b1):
         _to(cp, d, DeploymentState.READY)
     _to(cp, a1, DeploymentState.FAILED, error="container exited (OOM)")
@@ -51,7 +51,7 @@ def test_rentals_that_die_while_running_are_one_email_per_customer(cp):
     assert sa.stopped_once(sf, mail, now=LATER) == 1
     [(uid, kind, fields, event_id)] = mail.sent
     assert (uid, kind, fields["count"]) == ("ann", "deployments_stopped", 2)
-    assert [r["name"] for r in fields["rentals"]] == ["rig-01", "rig-02"]
+    assert [r["name"] for r in fields["rentals"]] == ["job-01", "job-02"]
     assert fields["rentals"][0]["error"] == "container exited (OOM)"
     assert sa.stopped_once(sf, mail, now=LATER) == 0 and len(mail.sent) == 1  # never twice
 
@@ -60,7 +60,7 @@ def test_fresh_events_wait_until_settled(cp):
     sf = cp.repository.session_factory
     mail = Mail()
     sa.stopped_once(sf, mail, now=LATER)
-    d = _dep(cp, "ann", "rig")
+    d = _dep(cp, "ann", "job")
     _to(cp, d, DeploymentState.READY)
     _to(cp, d, DeploymentState.FAILED, error="boom")
     assert sa.stopped_once(sf, mail, now=datetime.now(UTC)) == 0  # just now: not yet

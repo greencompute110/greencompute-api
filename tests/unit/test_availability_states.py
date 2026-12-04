@@ -1,9 +1,8 @@
 """Each GPU model is "available", "almost fully rented", "fully rented" or
 "on request", worked out from the scheduler's count against the model's live
-fleet, and that state is all the public ever sees (review team doc "Demand
-and Availability Marketing", Nov 2026): no free count, no fleet size, on the
-price list, the GPU pool, the MCP tool, a refused create, an alert's event or
-email, or a resume that doesn't fit."""
+fleet, and that state is all the public ever sees: no free count, no fleet
+size, on the price list, the GPU pool, the MCP tool, a refused create, an
+alert's event or email, or a resume that doesn't fit."""
 from types import SimpleNamespace
 
 import pytest

@@ -8,10 +8,9 @@ registers `KimiK3ForConditionalGeneration`, which the stable cu130 tag does not.
 Without a per-model pin, serving it would mean moving the whole fleet onto a
 nightly.
 
-This is the THIRD time the same trap bit: a field was added to the pydantic
+Same pitfall as multi_node (0057) and max_model_len: a field was added to the pydantic
 model and written into the workload runtime, but with no column to persist it
-the value was silently dropped on save (see also multi_node in 0056 and
-max_model_len). A catalog round-trip check is the only reliable way to catch it.
+the value was silently dropped on save. A catalog round-trip check is the only reliable way to catch it.
 
 Strictly additive, reversible.
 

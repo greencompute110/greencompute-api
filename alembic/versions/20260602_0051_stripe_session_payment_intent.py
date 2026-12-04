@@ -1,4 +1,4 @@
-"""stripe_sessions.payment_intent_id — refund/dispute join key (BILL-M1 Part B)
+"""stripe_sessions.payment_intent_id — refund/dispute join key
 
 Adds an ADDITIVE, nullable `payment_intent_id` column (+ a non-unique lookup
 index) to `stripe_sessions`. Stripe refund/dispute webhook events carry a
@@ -14,7 +14,7 @@ Strictly additive and fully reversible:
   - downgrade() drops the index and the column, restoring the prior schema
     exactly.
 
-The kind='chargeback' / kind='refund' ledger values used by Part B are already
+The kind='chargeback' / kind='refund' ledger values used by refund handling are already
 free-form String(32) — no enum/constraint migration is needed — and refund
 idempotency reuses the existing `uq_ledger_deposit_ref` index via
 `deposit_ref = "stripe-refund:{event_id}"`, so no new constraint is added here.

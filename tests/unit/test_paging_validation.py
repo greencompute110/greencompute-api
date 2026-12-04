@@ -1,6 +1,6 @@
 """limit <= 0 or a negative offset used to be answered with a default page (or
-a database error); now it is a 422 `validation_error` naming the parameter
-(external review, Nov 2026). Through the real ASGI app."""
+a database error); now it is a 422 `validation_error` naming the parameter.
+Through the real ASGI app."""
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

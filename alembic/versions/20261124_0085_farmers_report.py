@@ -1,6 +1,6 @@
 """farmers, node_farmers, farmer_payments: the public network report
 
-The report const asked for (GPUs by type and by farmer, revenue, buybacks)
+The public network report (GPUs by type and by farmer, revenue, buybacks)
 needs to know whose machine each node is: every node reports the one miner
 hotkey, so staff assign machines to farmers.
 

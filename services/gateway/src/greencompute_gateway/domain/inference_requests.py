@@ -1,12 +1,11 @@
 """Checks on an inference request before anything reaches a model.
 
-A reviewer (2026-11-17) took both shared models down with three requests:
-`"messages": []`, an absurd `max_tokens`, a tool call the model wasn't
-started for. vLLM answered each with a 400, the node turned it into a 502,
-and three of those marked the shared deployment FAILED. The node and the
-gateway now pass a model's 4xx back without counting it; this answers the
-requests that can never be valid at once, with a reason, without a model
-ever seeing them.
+Some requests can never be valid: empty `messages`, a `max_tokens` past any
+context, a tool call the model wasn't started for. They are answered here at
+once, with a reason, without a model ever seeing them. When a model server
+itself refuses a request with a 4xx that is the request's fault
+(inference_client.InferenceRequestRejectedError), the gateway passes it back
+to the caller and does not count it against the model.
 """
 from __future__ import annotations
 

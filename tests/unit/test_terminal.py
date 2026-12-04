@@ -1,4 +1,4 @@
-"""The website's terminal into a rental (request #34): a one-time ticket from
+"""The website's terminal into a rental: a one-time ticket from
 POST /platform/deployments/{id}/terminal, then a WebSocket relayed to the node
 agent running the pod.
 

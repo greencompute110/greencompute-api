@@ -1,7 +1,7 @@
 """Per-model upstream timeouts.
 
-The 120s default is sized for 7B-class models. Kimi K3 is a reasoning model on 72
-consumer GPUs: it emits chain-of-thought before the answer, so a normal completion
+The 120s default is sized for 7B-class models. Kimi K3 is a large reasoning
+model: it emits chain-of-thought before the answer, so a normal completion
 runs 1-3 minutes and every non-streaming request died at exactly 120.2s with a 502,
 regardless of the client's own timeout. Streaming masked it because the socket keeps
 reading -- so the failure only hit the non-streaming shape most agent frameworks use.

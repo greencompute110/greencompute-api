@@ -5,8 +5,8 @@ Whose account a hotkey's gamma is credited to:
 - a hotkey an account verified (Billing > Verified wallets, signed with the
   hotkey) pays into that account, like a TAO wallet;
 - otherwise the hotkey becomes an account of its own, as a wallet sign-in
-  would make it (no email; it signs in with the hotkey). This is engy's
-  "the hotkey is the account" and what Lium opens on the first sign-in.
+  would make it (no email; it signs in with the hotkey): the hotkey is the
+  account.
 - spends from a deposit our treasury coldkey funded (by default SN110's
   owner coldkey), or by a treasury hotkey, are buybacks: recorded, never
   credited.
@@ -19,7 +19,7 @@ never be credited twice; whole cents are credited and a fraction carries
 over to the next spend.
 
 The weekly limit. Gamma pays us nothing in hand (the customer burned alpha
-to mint it), so the owner limits how much credit it buys: at most
+to mint it), so the credit it buys is capped: at most
 `weekly_limit` cents of gamma credit a UTC week (Monday to Sunday; $10
 until staff set another, None for no limit). A spend is never refused or
 lost, the chain has already destroyed the gamma: what fits under the limit
@@ -76,9 +76,8 @@ STATE_KEY = "watcher:gamma:last_block"
 CHAIN_STATUS_KEY = "gamma:chain_status"
 #: key_value_state: {"weekly_limit_cents": 1000 | null}, set by staff.
 SETTINGS_KEY = "gamma:settings"
-#: Gamma credit a UTC week until staff set another: $10. The subnet owner's
-#: starting figure (2026-11-30): small on purpose, to see how much gamma is
-#: used before more is let through; staff raise it on the admin page.
+#: Gamma credit a UTC week until staff set another: $10. Staff change it on
+#: the admin page.
 DEFAULT_WEEKLY_LIMIT_CENTS = 1_000
 MAX_WEEKLY_LIMIT_USD = 100_000_000
 # Waiting spends credited per tick at most (the rest next tick, 12 s on).
@@ -770,7 +769,7 @@ def balance(session_factory, hotkey: str, *, signed_by: str | None = None) -> di
     - to a request signed by the hotkey itself (btauth/1; `signed_by`), when
       the hotkey signs in to its account, or
     - for an account that is nothing but this hotkey's gamma (the hotkey is
-      the account, as at Lium and engy);
+      the account);
     and are null otherwise: never the balance of an account that was funded
     another way, or that only linked the hotkey to pay in. Zeros for a
     hotkey that never spent here and has nothing to show."""
@@ -801,7 +800,7 @@ def balance(session_factory, hotkey: str, *, signed_by: str | None = None) -> di
         "used_usd": g.usd_text(used) if used is not None else None,
         "remaining_usd": g.usd_text(remaining) if remaining is not None else None,
         # Spent on chain (public there) but not yet credited: it is waiting
-        # for the weekly gamma limit and is credited in a later week.
+        # for credit and is credited in a later week.
         "waiting_usd": g.usd_text(waiting),
         "as_of_block": last_block(session_factory),
     }

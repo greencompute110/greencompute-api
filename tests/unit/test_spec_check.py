@@ -133,7 +133,7 @@ def test_oversized_digit_run_does_not_raise():
                              "infrastructure": {}})  # must not raise
 
 
-# --- commercial line + PCIe gen (sales-requirement gates, 2026-07-13) ---------
+# --- commercial line + PCIe gen gates ------------------------------------------
 
 
 def test_residential_line_fails():

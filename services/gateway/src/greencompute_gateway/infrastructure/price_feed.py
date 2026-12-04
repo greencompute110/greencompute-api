@@ -9,6 +9,10 @@ on `SubtensorModule`). Then `alpha_usd = (alpha_in_tao) * tao_usd`.
 
 We can't use CoinGecko for Alpha — each subnet's Alpha is its own token,
 priced by the pool ratio, not listed on any exchange.
+
+BILLING_PRICE_<CURRENCY> (e.g. BILLING_PRICE_TAO) pins a price for
+development; when set it replaces the live source for invoices, deposits and
+the USD value of treasury buybacks, and a warning is logged.
 """
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ log = logging.getLogger(__name__)
 CACHE_TTL = 300  # 5 minutes
 # When the source is down, a price this old is still used; an older one is not.
 # There is no made-up price: an invoice priced off a guess asks for the wrong
-# amount (a $400 TAO guess against a $210 market credits nearly double).
+# amount and credits the wrong value.
 STALE_MAX = 3600
 
 
@@ -60,8 +64,8 @@ _STORAGE_PREFIX_SUBNET_TAO = (
 
 def subtensor_urls() -> list[str]:
     """The Bittensor endpoints to try, in order. GREENCOMPUTE_SUBTENSOR_URL may
-    list several, comma-separated, so one going away (archive.minersunion.ai
-    stopped resolving on 2026-11-10 and took payments with it) isn't an outage."""
+    list several, comma-separated, so one endpoint going away doesn't stop
+    pricing or deposit reading."""
     raw = (
         os.environ.get("GREENCOMPUTE_SUBTENSOR_URL")
         or os.environ.get("SUBTENSOR_URL")
@@ -181,6 +185,7 @@ def get_price(currency: str) -> float:
     if env_price:
         try:
             price = float(env_price)
+            log.warning("Price feed: %s pinned by %s = %s, not the live source", currency, env_key, price)
             _cache[currency] = (price, time.time())
             return price
         except ValueError:

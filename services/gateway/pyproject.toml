@@ -14,6 +14,10 @@ dependencies = [
   # The browser terminal: uvicorn serves WebSockets with it, and the gateway
   # relays them to the node agents with its client (proxy=None needs 15+).
   "websockets>=15,<18",
+  # btauth/1 signed requests (sr25519), the gamma and TAO/alpha watchers.
+  "substrate-interface>=1.7,<2",
+  # Provider onboarding over SSH (infrastructure/server_provisioner.py).
+  "paramiko>=3,<4",
 ]
 
 [tool.uv.sources]

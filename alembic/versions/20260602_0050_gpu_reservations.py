@@ -1,4 +1,4 @@
-"""gpu_reservations — authoritative GPU-reservation ledger (ORCH-C2)
+"""gpu_reservations — authoritative GPU-reservation ledger
 
 Adds a NEW append-style table `gpu_reservations` that is the scheduler's own
 record of which GPUs a deployment holds on a (hotkey, node). It is a SEPARATE
@@ -14,9 +14,8 @@ This migration is strictly additive:
   - BACKFILL one `status='active'` reservation per currently-active
     `lease_assignments` row (status in assigned/activating/active) that has a
     non-empty `node_id`, sized from the workload's `requirements.gpu_count`.
-    This immediately represents the live tenant leases (e.g. ae82919d /
-    a6086366) so they are NOT double-spent the moment derived availability
-    goes live.
+    This immediately represents the active leases so they are NOT
+    double-spent the moment derived availability goes live.
 
 COLLISION-SAFETY (must never abort on prod):
   - The table is brand-new and EMPTY before this runs, so there is nothing to

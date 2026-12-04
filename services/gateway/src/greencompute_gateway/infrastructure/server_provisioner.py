@@ -8,7 +8,11 @@ an operator does by hand:
   3. clone the protocol + node-agent repos (or pull if present)
   4. write a `.env` (HMAC auth mode, generated auth_secret, detected
      hardware, unique node_id, public control-plane/validator URLs, the
-     box's own public IP as api_base_url)
+     box's own public IP as api_base_url). This node signs in with a shared
+     secret; the control plane accepts that only while
+     GREENCOMPUTE_MINER_HMAC_AUTH is on, which is off by default. Otherwise a
+     node must run GREENCOMPUTE_AUTH_MODE=hotkey with the miner's own hotkey
+     wallet and sign each request with it.
   5. `docker compose up -d`
   6. verify `:8007/readyz`
 
@@ -19,7 +23,15 @@ persisted.
 
 Security posture: this connects OUT to a provider-supplied host with
 provider-supplied credentials. It is gated at the route layer to
-authenticated users onboarding a *whitelisted* hotkey. We do not execute
+authenticated users onboarding a hotkey on the miner whitelist. The
+whitelist (GREENCOMPUTE_WHITELIST_ENABLED, on by default) decides which
+hotkeys may sign in to the control plane (control-plane
+transport/security.py); a machine that can't sign in reports no live
+inventory, so it gives no on-demand evidence in the validator's capacity
+audit (services/validator/.../infrastructure/capacity_evidence.py,
+load_evidence). Each epoch's audit, per miner, is public at
+GET https://validator.green-compute.com/validator/v1/capacity-audit.
+We do not execute
 anything the provider sends back as data; we only run our own fixed command
 set and parse known-format output.
 """
@@ -508,8 +520,8 @@ def provision_server(inp: ProvisionInputs, on_log, on_status) -> ProvisionResult
             "echo 'no ufw / not active — ensure port 8007 is reachable from the validator'",
             log_cmd="ensure port 8007 reachable", check=False,
         )
-        on_log("\n✅ Provisioning complete. The node will register + start sending heartbeats.\n")
-        on_log("   It appears in the fleet once the validator sees it (whitelist required).\n")
+        on_log("\n✅ Provisioning finished. The node counts as live only once its /miner/v1/register call to the control plane succeeds.\n")
+        on_log("   It counts once its hotkey is on the miner whitelist and it has signed in.\n")
 
         return ProvisionResult(
             ok=True, gpu_model=gpu_model, gpu_count=gpu_count,

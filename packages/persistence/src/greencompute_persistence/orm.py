@@ -120,6 +120,15 @@ class ServerORM(Base):
 
 
 class NodeInventoryORM(Base):
+    """The latest inventory each machine reported to the control plane
+    (POST /miner/v1/capacity, a request signed by the reporting miner
+    hotkey): the GPU model and count the node agent is configured with, and
+    observed_at, the report time by the machine's own clock. The validator's
+    capacity audit (services/validator/.../infrastructure/capacity_evidence.py)
+    takes on-demand evidence from this table: listed machines for the audit,
+    and machines that reported within the online window for the weights. A
+    report time too far ahead of the validator's clock is not believed."""
+
     __tablename__ = "node_inventory"
 
     node_id: Mapped[str] = mapped_column(String(128), primary_key=True)
@@ -322,7 +331,7 @@ class LeaseAssignmentORM(Base):
 
 
 class GpuReservationORM(Base):
-    """Authoritative GPU-reservation ledger (ORCH-C2).
+    """Authoritative GPU-reservation ledger.
 
     A reservation is the scheduler's own record that a deployment holds a
     block of GPUs on a (hotkey, node). It is a SEPARATE source of truth from
@@ -731,6 +740,9 @@ class ManagedWalletORM(Base):
     `infrastructure.secretbox` — NEVER plaintext, and never returned by any
     public route. `payout_address` is the provider's own address and is the one
     field here they control; it is SS58-checksum-validated before any transfer.
+
+    Off by default (GREENCOMPUTE_MANAGED_WALLETS_ENABLED); while off, the
+    validator generates no keypair and moves no funds.
     """
 
     __tablename__ = "managed_wallets"
@@ -1124,8 +1136,7 @@ class GammaSpendORM(Base):
     tx_hash: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # A customer's spend: the cents credited for it so far, and the cents
-    # still waiting for room under the weekly gamma limit (credited in a
-    # later week, oldest spend first; application/gamma.py).
+    # not yet credited (credited later, oldest spend first; application/gamma.py).
     credited_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     waiting_cents: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     # The coldkey that owned the hotkey's deposit when it spent, so that
@@ -1147,9 +1158,9 @@ class FarmerORM(Base):
     # The provider's own miner hotkey on the subnet (its "proxy miner"): the
     # hotkey that writes its GPU capacity on chain, which the validator
     # audits against this provider's machines and contracts. None until it
-    # has one. Nobody at Green Compute holds its key.
+    # has one.
     hotkey: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
-    # {"usd_per_gpu_hour": 0.25, "revenue_share_pct": 70, "monthly_fee_usd": 0}:
+    # {"usd_per_gpu_hour", "revenue_share_pct", "monthly_fee_usd"}:
     # what a monthly statement owes; any may be absent.
     terms: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -1158,9 +1169,11 @@ class FarmerORM(Base):
 
 
 class NodeFarmerORM(Base):
-    """Which farmer a machine (node_inventory.node_id) belongs to, and
-    whether it is left out of the report (an internal test machine). Every
-    node reports the one miner hotkey, so this is set by staff."""
+    """Which provider (farmer) a machine (node_inventory.node_id) belongs to,
+    and whether it is left out of the report (an internal test machine). Set
+    by staff. The capacity audit credits a machine's GPUs to its provider's
+    miner hotkey when the provider has one, whatever hotkey the machine
+    reports under; probes follow the hotkey the machine reports under."""
 
     __tablename__ = "node_farmers"
 
@@ -1393,8 +1406,8 @@ class StripeSessionORM(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     # Stripe PaymentIntent id (e.g. "pi_…") for this checkout session, used to
     # join refund/dispute webhook events (which carry payment_intent / charge,
-    # not the checkout session id) back to the originating top-up (BILL-M1
-    # Part B). Nullable + non-unique: historical sessions predate this column
+    # not the checkout session id) back to the originating top-up. Nullable +
+    # non-unique: historical sessions predate this column
     # and stay NULL; only new checkouts populate it going forward.
     payment_intent_id: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -1502,11 +1515,11 @@ class BareMetalInquiryORM(Base):
 
 
 class GpuCapacityOverrideORM(Base):
-    """Admin-controlled override for the public capacity surface.
-
-    One row per gpu_model. When present, replaces measured counts in the
-    /platform/v1/gpu-pool response. Deleting the row falls back to live
-    measurement.
+    """Staff figures per GPU class, shown only in the admin view of
+    /platform/v1/gpu-pool. One row per gpu_model; deleting it falls back to
+    the measured counts. It never changes the public availability state, the
+    /report GPU figures or the validator's capacity audit, which reads
+    node_inventory and contracts only.
     """
 
     __tablename__ = "gpu_capacity_overrides"
@@ -1634,7 +1647,7 @@ class WebhookORM(Base):
 
 
 class CapacityAlertORM(Base):
-    """"Tell me when this GPU is free" (request #30): fires once, when the
+    """"Tell me when this GPU is free": fires once, when the
     pool has room for `count` rentals of `gpu_count` GPUs of `gpu_model`, as
     a capacity.available account event and an email; or expires."""
 

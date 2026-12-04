@@ -5,10 +5,9 @@ to the existing `detail` (which is unchanged, so nothing that reads it breaks):
                               "retryable": true, "retry_after_seconds": 60}}
 
 - `code` is stable and separates the cases a client acts on differently:
-  capacity, credit, authentication, permission, quota, validation, conflict.
-  An external API user (Oct 2026, request #25) had to match message text such
-  as "no compatible miner capacity" to decide whether to retry.
-- `message` says in plain English what happened and what to do next (#33).
+  capacity, credit, authentication, permission, quota, validation, conflict,
+  so a client never has to match message text to decide whether to retry.
+- `message` says in plain English what happened and what to do next.
 - `retryable` says whether the same request may succeed later, and
   `retry_after_seconds` when (from the Retry-After header when there is one).
 

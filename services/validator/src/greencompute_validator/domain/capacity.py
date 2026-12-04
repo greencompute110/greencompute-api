@@ -1,12 +1,12 @@
 """GPU capacity written on chain, and its audit.
 
-Most of the network's GPUs are under private contract between a provider
-("farmer") and the Green Compute team, so nobody outside could see them. The
-fix the subnet's owner chose (1 December 2026): each provider has a miner
-hotkey of its own on the subnet (a "proxy miner"), that hotkey writes what it
-has on chain, the owner's validator audits what was written against what it
-can check, and publishes the result, on chain and in its signed audit
-report, for the other validators to read.
+Many of the network's GPUs are under private contract between a GPU
+provider (a "farmer") and Green Compute, so they are not visible from
+outside. Since 1 December 2026 each provider has a miner hotkey of its own
+on the subnet (a "proxy miner": it stands for that provider's GPUs). That
+hotkey writes what it has on chain, the owner validator audits what was
+written against what it can check, and publishes the result, on chain and in
+its signed audit report, for the other validators to read.
 
 Three formats, shared with the miner's commit tool and the independent
 auditor (greencompute-node, greencompute-audit). Change one only with them.
@@ -64,22 +64,46 @@ auditor (greencompute-node, greencompute-audit). Change one only with them.
        value = list price x GPUs counted
        on demand: GPUs counted = verified GPUs on machines that are online,
                   x the share of the epoch's probes the miner passed
-                  x `on_demand_factor` (1 unless the owner sets it)
+                  x `on_demand_factor` (a validator setting, default 1;
+                  published in `incentive.rules`)
        contract:  GPUs counted = verified GPUs (the contracts on file)
        weight = value / everybody's value
 
    A miner under private contract has no machine a validator can probe:
-   its GPUs are checked against the contracts on file, and count as they
-   are. A miner on demand is paid for standing ready, so a machine that
+   its GPUs are taken from the contracts on file, and count as they are.
+   Staff enter those contracts from the signed contract; nothing measures
+   them, they are not probed and have no online check, and the records are
+   not published. An outside auditor can check that the rule was applied to
+   the counts in the report, not the counts themselves. A miner on demand is paid for standing ready, so a machine that
    stopped reporting counts for nothing, and failed probes take their
    share away. A miner nobody probed this epoch (none of its GPUs runs a
    catalog model, all of them rented for example) loses nothing: probes
-   only ever take away. A probe is recorded under the hotkey the machine
-   reports under, so a miner's probes are those of the hotkeys its
+   only ever take away. Its on-demand GPUs then rest on its machines' own
+   inventory reports, sent as signed miner requests, and on those machines
+   having reported within the online window; no probe checks them. Whether
+   a miner was probed can be read from the report's `probes` list. A probe
+   is recorded under the hotkey the machine reports under (the hotkey it
+   was meant for; the gateway picks which replica answers), so a miner's
+   probes are those of the hotkeys its
    machines report under (`reports_as`), which is its own unless an
    operator runs its machines. A probe the validator could not put to
    the miner (no key, its own gateway unreachable, the model still
-   loading) is void and counts for nobody.
+   loading) is void and counts for nobody. A canary is sent by model name
+   through the gateway, which picks the replica, so a probe credited to a
+   hotkey may have been answered by another miner serving the same model.
+
+What can be checked from outside: every gc1 commitment
+(Commitments.CommitmentOf, this netuid, at `capacity_audit.block`); the
+report's SHA256, field 1 of the validator hotkey's own CommitmentOf as of the
+epoch it was written (overwritten each epoch, so past ones need an archive
+node); the report's signature; and all the arithmetic (verified = the smaller
+of committed and evidence, values, weights), which greencompute-audit
+recomputes. What cannot: the evidence itself. GPUs on demand are the counts
+the machines' node agents declare. GPUs under contract are the contracts and
+provider terms staff enter from the signed contract; nothing measures them.
+Probe outcomes are the validator's own observations (the prompt and response
+SHA256 are published). A hotkey the validator holds no evidence for (not a
+provider, not an operator) has no verified GPUs, so its weight is 0.
 
 Everything here is pure: no chain, no database. The chain reader is
 domain/chain.py (`read_commitments`), the evidence is
@@ -487,8 +511,12 @@ def audit_capacity(
 
 # --- the incentive: the weights that follow the audit ------------------------------------
 
-# The probes that count: the validator's own canary, which a miner can only
-# pass by running the model on the prompt it was sent (it echoes a nonce).
+# The probes that count: the validator's own canary, a prompt with a fresh
+# nonce that the answer must echo, so a passing answer was produced for this
+# prompt (not cached or precomputed). It does not show which model or GPU
+# produced it, and it goes through the validator's gateway by model name, so
+# the replica that answered is the gateway's choice and is not always the
+# targeted miner's (see run_inference_canary).
 PROBE_KIND = "inference_verification"
 
 

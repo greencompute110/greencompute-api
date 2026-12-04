@@ -1,7 +1,6 @@
-"""/openapi.json is what agents generate clients from (external review, Nov
-2026): it declared no auth scheme (every route looked public), documented
-only 200/201/422, left out POST /platform/api-keys and listed internal routes
-and ones that answer 501. Built from the real app."""
+"""/openapi.json is what agents generate clients from: it declares the auth
+schemes, documents error responses, includes POST /platform/api-keys and
+leaves out internal routes and ones that answer 501. Built from the real app."""
 import inspect
 import re
 

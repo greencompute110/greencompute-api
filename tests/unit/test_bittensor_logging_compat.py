@@ -1,9 +1,9 @@
 """The SDK's logging API must not break the validator worker loop.
 
 bittensor v11 removed `bittensor.logging`; accessing it raises. That exception
-propagated out of every worker-loop iteration and silently stopped audit-report
-publishing for ~30 hours -- /healthz stayed "ok" the whole time because the loop
-catches per-iteration errors, so only /readyz's worker_last_error showed it.
+propagated out of every worker-loop iteration and would silently stop
+audit-report publishing -- /healthz stays "ok" because the loop catches
+per-iteration errors, so only /readyz's worker_last_error shows it.
 
 bittensor is not version-pinned, so this must be feature-detected, not gated on
 a version number.

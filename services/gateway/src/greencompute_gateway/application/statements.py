@@ -1,8 +1,8 @@
 """Readable billing: totals per deployment and per day, and monthly statements.
 
 The ledger holds one row per metered minute, so a busy account has thousands
-a day. An external API user (Oct 2026, requests #20 and #37) had to add them
-up by hand; these read the same rows through one grouped query
+a day. Rather than leave them to be added up by hand, these read the same
+rows through one grouped query
 (BillingRepository.spending_rows) and give them back as
 
 - `spending_summary`: for a date range, what was charged per day and per

@@ -1,5 +1,4 @@
-"""Paging GET /platform/deployments (external API user: the busiest account has
-~350 deployments, and every call returned all of them). Without `limit` or
+"""Paging GET /platform/deployments. Without `limit` or
 `cursor` the reply is exactly as before; with `limit`, newest first, a page at
 a time, the state filter and the limit applied in the database, and the next
 page's cursor in X-Next-Cursor and Link rel="next"."""

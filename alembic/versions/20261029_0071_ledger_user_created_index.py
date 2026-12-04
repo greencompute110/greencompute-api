@@ -1,7 +1,7 @@
 """ledger_entries: index (user_id, created_at), replacing (user_id)
 
 Spending summaries and monthly statements read one account's rows for a time
-range; a busy account writes ~4,700 per-minute rows a day. The composite index
+range; a busy account writes thousands of per-minute rows a day. The composite index
 also serves every lookup by user_id alone, so the old single-column index goes
 (one less B-tree to maintain on the busiest billing table).
 

@@ -1,5 +1,4 @@
-"""An email when a running rental stops by itself (external API user, request
-#36: "alerts when a card stops").
+"""An email when a running rental stops by itself.
 
 Reads the account events: a `deployment.failed` whose `previous_state` was
 `ready` is a rental that was running and stopped without being asked to (its

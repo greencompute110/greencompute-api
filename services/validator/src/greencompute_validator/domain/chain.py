@@ -262,12 +262,10 @@ class BittensorChainClient:
                 # Real production deployments must set BITTENSOR_WALLET_PATH.
                 keypair = Keypair.create_from_uri(f"//{wallet_name}//{hotkey_name}")
 
-            # Commitments pallet expects CommitmentInfo { fields: BoundedVec<Data> }
-            # where Data is a variant including Raw0..Raw64. We use Raw64 for
-            # 32-byte SHA256 digest (fits in Raw64's 0..64 byte payload).
+            # Commitments pallet expects CommitmentInfo { fields: BoundedVec<Data> }.
+            # Field 1 is the report's SHA256 as 32 raw bytes (a Raw32 field); the gca1
+            # text fields that follow are RawN with N their exact length.
             hex_payload = "0x" + commitment_bytes.hex()
-            # Use Raw64 variant — most compatible across bittensor chain forks.
-            # Fallback to Raw32 if the chain's metadata only supports that tag.
             raw_tag = f"Raw{max(32, ((len(commitment_bytes) + 31) // 32) * 32)}"
             # One list inside the list: the pallet's `fields` is a bounded
             # vector wrapped in a one-element tuple. A Raw field's tag is its
@@ -301,8 +299,11 @@ class BittensorChainClient:
         weights: list[float],
         wallet_name: str = "default",
         hotkey_name: str = "default",
-    ) -> ChainWeightCommit:
-        """Push weight vector to chain via set_weights extrinsic."""
+    ) -> ChainWeightCommit | None:
+        """Push weight vector to chain via set_weights extrinsic.
+
+        Returns None when the chain includes the extrinsic but refuses it (rate
+        limit, version key, not registered, ...)."""
         total = sum(weights) or 1.0
         normalized = [int((w / total) * 65535) for w in weights]
 
@@ -336,6 +337,9 @@ class BittensorChainClient:
             receipt = substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
 
             tx_hash = receipt.extrinsic_hash if hasattr(receipt, "extrinsic_hash") else str(receipt)
+            if getattr(receipt, "is_success", True) is False:
+                logger.error("set_weights was refused by the chain: %s", getattr(receipt, "error_message", None))
+                return None
             logger.info("set_weights tx submitted: %s (uids=%d)", tx_hash, len(uids))
 
             return ChainWeightCommit(

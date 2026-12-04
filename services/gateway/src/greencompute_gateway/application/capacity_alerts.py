@@ -1,5 +1,5 @@
-""""Tell me when this GPU is free" (external API user, request #30: the site
-showed one 4090 left, it couldn't be rented, and they had to keep checking).
+""""Tell me when this GPU is free": an alert instead of checking again
+and again until a GPU frees up.
 The website calls it the waitlist: "Join the waitlist" on a fully rented GPU.
 
 An alert waits for room for `count` rentals of `gpu_count` GPUs of one model,

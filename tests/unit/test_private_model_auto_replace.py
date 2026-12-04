@@ -194,7 +194,7 @@ def test_it_can_be_turned_off(cp, monkeypatch):
     assert others(cp, workload, dep) == []
 
 
-# --- review H1: failures must be spread over a window ------------------------------------
+# --- failures must be spread over a window -----------------------------------------------
 
 
 def test_failures_at_the_same_moment_count_once(cp, clock):
@@ -234,7 +234,7 @@ def test_failing_for_the_whole_window_fails_it(cp, clock):
     assert CLOCK[0] - started >= settings.deployment_health_failure_window_seconds
 
 
-# --- review M2: the same checks as a deploy, off the request path ------------------------
+# --- the same checks as a deploy, off the request path -----------------------------------
 
 
 def test_the_failing_request_only_asks_for_it(cp):
@@ -320,7 +320,7 @@ def test_without_room_it_retries_then_says_so(cp):
     assert "no GPU it fits on is free right now" in failed.last_error and others(cp, workload, dep) == []
 
 
-# --- review round 2, M2: a replacement is never lost --------------------------------------
+# --- a replacement is never lost ----------------------------------------------------------
 
 
 def test_a_replacement_left_processing_by_a_restart_is_retried(cp):

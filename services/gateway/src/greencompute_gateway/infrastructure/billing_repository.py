@@ -360,7 +360,7 @@ class BillingRepository:
                 "closing_cents": closing,
             }
 
-    # --- Miner payout accrual (Phase 2E) ---
+    # --- Miner revenue record ---
 
     def accrue_miner_payout(
         self,
@@ -374,9 +374,12 @@ class BillingRepository:
         completion_tokens: int,
         cents_earned: int,
     ) -> None:
-        """Capture one row per billable inference request. Idempotent via
-        request_id unique constraint — retries from the gateway won't
-        double-credit the miner."""
+        """One row per billed inference request: which miner hotkey served it
+        and what it billed. A record for the admin revenue views only: nothing
+        is paid from it and the validator does not read it; weights follow the
+        capacity audit (services/validator, capacity_audit.incentive).
+        Idempotent via the request_id unique constraint, so a gateway retry is
+        not recorded twice."""
         with session_scope(self.session_factory) as session:
             session.add(MinerPayoutAccrualORM(
                 accrual_id=str(uuid4()),
@@ -1479,7 +1482,7 @@ class BillingRepository:
                 stripe_session_id=ss.stripe_session_id,
                 # Usually NULL at create time (Stripe assigns the PaymentIntent
                 # after the customer pays); populated from the session's
-                # payment_intent when the checkout completes. (BILL-M1 Part B)
+                # payment_intent when the checkout completes.
                 payment_intent_id=ss.payment_intent_id,
                 amount_usd=ss.amount_usd,
                 amount_cents=ss.amount_cents,
@@ -1500,7 +1503,7 @@ class BillingRepository:
         the payment_intent, NOT the checkout session id) map back to the
         originating top-up. Idempotent: only writes when currently NULL/blank so
         a re-delivered completion event can't clobber an existing value with a
-        mismatched one. (BILL-M1 Part B)
+        mismatched one.
         """
         pi = (payment_intent_id or "").strip()
         if not pi:
@@ -1525,7 +1528,7 @@ class BillingRepository:
         Used by the refund/dispute webhook to map a reversal back to the credit.
         Returns None when no session carries this payment_intent (historical
         sessions predate the column and stay NULL) — the caller then logs +
-        skips for manual reconcile rather than guessing. (BILL-M1 Part B)
+        skips for manual reconcile rather than guessing.
         """
         pi = (payment_intent_id or "").strip()
         if not pi:
@@ -1661,7 +1664,7 @@ class BillingRepository:
         kind: str = "chargeback",
     ) -> dict:
         """Idempotently DEBIT a user for a Stripe refund or dispute, reversing a
-        prior top-up. (BILL-M1 Part B)
+        prior top-up.
 
         Books a single ledger row of ``kind`` (default ``'chargeback'``) for
         ``amount_cents`` against ``user_id``, in ONE SELECT..FOR UPDATE
@@ -1670,7 +1673,7 @@ class BillingRepository:
         redelivery, the existing UNIQUE ``uq_ledger_deposit_ref`` guard ensures
         a given refund/dispute event reverses AT MOST ONCE, ever.
 
-        ``allow_negative`` semantics (BILL-M1-A): a refund/chargeback is an
+        ``allow_negative`` semantics: a refund/chargeback is an
         admin-style claw-back of money the user may have already SPENT, so the
         balance MAY go negative to represent the debt — this method NEVER raises
         InsufficientBalanceError.

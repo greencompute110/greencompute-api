@@ -28,7 +28,7 @@ class RankedNode:
 
 
 def effective_available_gpus(node: NodeCapability, reserved_by_node: dict[str, int] | None) -> int:
-    """ORCH-C2: GPUs the scheduler may actually hand out on a node.
+    """GPUs the scheduler may actually hand out on a node.
 
     The miner-reported `available_gpus` is treated only as a PHYSICAL ceiling.
     The authoritative floor is `gpu_count − sum(active reservations)` so a stale
@@ -50,6 +50,11 @@ class PlacementPolicy:
         nodes: list[NodeCapability],
         reserved_by_node: dict[str, int] | None = None,
     ) -> list[RankedNode]:
+        """Orders the nodes that fit. health_score, reliability_score,
+        performance_score and hourly_cost_usd are the node's own report
+        (NodeCapability); they decide only which fitting node gets a
+        placement. The capacity audit (capacity_audit.incentive) does not
+        read them."""
         candidates: list[RankedNode] = []
         for node in nodes:
             # Exact-token membership against the comma-separated label

@@ -12,6 +12,10 @@ from greencompute_control_plane.infrastructure.repository import ControlPlaneRep
 from greencompute_gateway.application.services import GatewayService
 from greencompute_gateway.infrastructure import inference_client as inference_client_module
 from greencompute_gateway.infrastructure.repository import GatewayRepository
+pytest.importorskip(
+    "greencompute_miner_agent",
+    reason="needs the retired miner-agent package; the node agent is greencompute-node's greencompute_node_agent",
+)
 from greencompute_miner_agent.application.services import MinerAgentService
 from greencompute_miner_agent.infrastructure.repository import MinerAgentRepository
 from greencompute_protocol import (

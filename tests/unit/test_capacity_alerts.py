@@ -1,4 +1,4 @@
-""""Tell me when this GPU is free" (request #30): fires once, when there is
+""""Tell me when this GPU is free": fires once, when there is
 room, as an account event and an email; expires after 7 days."""
 from datetime import UTC, datetime, timedelta
 
@@ -54,8 +54,8 @@ def test_it_fires_once_when_there_is_room_with_an_event_and_an_email(sf):
     assert ca.check_once(sf, room, notify=mail, now=NOW) == []  # once
     [(uid, kind, fields, event_id)] = mail.sent
     assert (uid, kind, event_id) == ("u1", "gpu_available", f"gpu_available:{alert['alert_id']}")
-    # What was asked for, never how many are free: the owner keeps fleet
-    # numbers private, and the email and the event reach the customer.
+    # What was asked for, never how many are free; the email and the event
+    # reach the customer.
     assert fields == {"alert_id": alert["alert_id"], "gpu_model": "rtx4090", "gpu_count": 1, "count": 2}
     [event] = wh.list_events(sf, "u1")["events"]
     assert event["type"] == "capacity.available" and event["data"] == fields

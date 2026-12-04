@@ -1,10 +1,8 @@
 """/v1 inference against a stand-in node agent on a local port, through the
 real HttpInferenceClient, gateway service, control plane and routes.
 
-2026-11-17: a reviewer took both shared models down with three malformed
-requests. vLLM answered each with a 400, the node turned it into a 502, the
-gateway counted it as a health failure, and the third marked the shared
-deployment FAILED: 409 model_not_ready for everyone until Flux replaced it.
+A malformed request is the caller's error: the model server's own 4xx never
+counts as a health failure, so bad requests can't take a shared model to FAILED.
 """
 from __future__ import annotations
 
@@ -224,7 +222,7 @@ def charges(cp, user="u1"):
         return s.scalars(select(LedgerEntryORM).where(LedgerEntryORM.user_id == user)).all()
 
 
-# --- item 2: a model's 4xx is the caller's, not the model's ----------------------------
+# --- a model's 4xx is the caller's, not the model's ------------------------------------
 
 
 def test_a_model_400_comes_back_to_the_caller_and_never_counts(api, cp, node):
@@ -289,7 +287,7 @@ def test_a_refusal_isnt_sent_on_to_another_replica(api, cp, node):
     assert len(node.requests) == 1  # every replica would refuse it
 
 
-# --- item 3: requests that can't be valid never reach a model ----------------------------
+# --- requests that can't be valid never reach a model ------------------------------------
 
 
 def _refused(res, status, field):
@@ -367,7 +365,7 @@ def test_several_completions_are_billed_as_several(gw):
     assert gw._clamp_reported_usage(request, 10, 300)[1] == 300
 
 
-# --- items 4 and 5: a failure counts against a model only if its probe fails too --------
+# --- a failure counts against a model only if its probe fails too -----------------------
 
 
 def test_a_timeout_on_a_healthy_model_is_a_504_and_never_counts(api, cp, node):
@@ -479,7 +477,7 @@ def test_a_down_replica_is_skipped_for_the_next(api, cp, node, monkeypatch):
     assert len(calls) == 2 and {calls[0], calls[1]} == {first.deployment_id, second.deployment_id}
 
 
-# --- item 7: what an unknown, loading, paused or missing model answers -------------------
+# --- what an unknown, loading, paused or missing model answers ---------------------------
 
 
 def test_an_unknown_model_is_404_model_not_found(api, cp, node):
@@ -589,7 +587,7 @@ def test_a_private_model_named_like_a_shared_one_is_listed_by_its_id(api, cp, no
     assert chat(api, model=mine.workload_id).status_code == 200
 
 
-# --- item 6: a private model that crashes is brought back --------------------------------
+# --- a private model that crashes is brought back ----------------------------------------
 
 
 def test_a_crashed_private_model_is_replaced_and_says_so(api, cp, node, clock):
@@ -612,7 +610,7 @@ def test_a_crashed_private_model_is_replaced_and_says_so(api, cp, node, clock):
     assert res.status_code == 409 and res.json()["error"]["code"] == "model_not_ready"
 
 
-# --- item 8: embeddings are never made up ------------------------------------------------
+# --- embeddings are never made up --------------------------------------------------------
 
 
 def test_embeddings_never_answer_with_made_up_vectors(api, cp, node):
@@ -630,7 +628,7 @@ def test_embeddings_never_answer_with_made_up_vectors(api, cp, node):
     assert node.requests == []
 
 
-# --- item 9: /v1/completions answers in the text_completion shape -------------------------
+# --- /v1/completions answers in the text_completion shape ---------------------------------
 
 
 def test_legacy_completions_answer_with_text(api, cp, node):
@@ -680,7 +678,7 @@ def test_a_one_item_prompt_list_is_a_prompt(api, cp, node):
     assert api.post("/v1/completions", json={"model": "qwen2.5-7b-instruct", "prompt": ["Say hi"]}).status_code == 200
 
 
-# --- review follow-ups -------------------------------------------------------------------
+# --- more edge cases ---------------------------------------------------------------------
 
 
 def test_a_cut_off_stream_line_doesnt_crash_billing(api, cp, node):
@@ -713,11 +711,11 @@ def test_someone_its_shared_with_isnt_told_the_owners_details(api, cp, node):
     assert body["detail"]["deployment_id"] and "balance" in body["error"]["message"]
 
 
-# --- review H1: a moment's trouble never fails a model -----------------------------------
+# --- a moment's trouble never fails a model ----------------------------------------------
 
 
 def test_three_requests_during_a_health_stall_dont_fail_the_shared_model(api, cp, node, clock):
-    """The reviewer's case: a 1.7 s stall of the model's health check while
+    """A 1.7 s stall of the model's health check while
     three requests arrived took the shared model to FAILED. Each request's
     probe times out, but failures at one moment count once."""
     _, dep = catalog_model(cp, node)
@@ -748,7 +746,7 @@ def test_a_15_second_node_restart_under_traffic_fails_nothing(api, cp, node, clo
     assert chat(api).status_code == 200 and failures(cp, dep) == 0
 
 
-# --- review H2 / round 2: a replica that passes /health but fails every request ----------
+# --- a replica that passes /health but fails every request -------------------------------
 
 
 @pytest.fixture
@@ -785,7 +783,7 @@ def test_a_wedged_model_is_failed_by_its_canary_with_one_callers_traffic(api, cp
 
 
 def test_long_requests_from_two_accounts_never_fail_a_healthy_model(api, cp, node, canaries):
-    """The review's probe: requests that just run past the gateway's timeout
+    """Requests that just run past the gateway's timeout
     on a healthy shared model, from two accounts, wave after wave. The
     canary (1 token) is answered, so the model stays up."""
     _, dep = catalog_model(cp, node)
@@ -839,7 +837,7 @@ def test_a_5xx_from_a_healthy_replica_fails_over_to_another(api, cp, node, monke
     assert len(calls) == 2 and set(calls) == {first.deployment_id, second.deployment_id}
 
 
-# --- review M1: a 4xx is the request's fault only in the model server's own words ---------
+# --- a 4xx is the request's fault only in the model server's own words --------------------
 
 
 @pytest.mark.parametrize("body", [
@@ -870,7 +868,7 @@ def test_a_passed_on_reason_is_capped(api, cp, node):
     assert len(message) < 400 and message.rstrip(".").endswith("…")
 
 
-# --- review H3: one account can't pin the gateway's threads ------------------------------
+# --- one account can't pin the gateway's threads -----------------------------------------
 
 
 def _hold(api, results, user, model="qwen2.5-7b-instruct", **body):
@@ -972,7 +970,7 @@ def test_a_full_replica_is_busy_not_failing(api, cp, node):
     assert failures(cp, dep) == 0  # neither counted nor escalated
 
 
-# --- review lows ------------------------------------------------------------------------
+# --- small cases ------------------------------------------------------------------------
 
 
 def test_the_non_retryable_502_and_504_tell_sdks_not_to_retry(api, cp, node):
@@ -1020,7 +1018,7 @@ def test_an_owner_facing_last_error_is_short(api, cp, node):
     assert len(message) < 500 and "\n" not in message
 
 
-# --- review round 2, M3: the in-flight cap is for shared models ---------------------------
+# --- the in-flight cap is for shared models -----------------------------------------------
 
 
 def test_your_own_private_model_isnt_capped(api, cp, node, gw, monkeypatch):

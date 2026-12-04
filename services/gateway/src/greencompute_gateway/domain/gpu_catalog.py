@@ -31,10 +31,9 @@ def public_gpu_models() -> list[str]:
 
     Derived from the billing rate table so the list can never advertise a card
     we don't price, and filtered by the same public-family allowlist the
-    control-plane uses, so internal-only hardware (the A4000 test box) stays
-    hidden. The hard-coded list this replaces advertised A100/H100/T4/K80 we
-    have never had, omitted the RTX 5090 we do have, and spelled the 4090 with a
-    hyphen the scheduler then failed to match.
+    control-plane uses (GREENCOMPUTE_PUBLIC_RENTAL_GPU_FAMILIES), so GPU
+    families outside it stay hidden. Being derived, the advertised list, the
+    prices and the scheduler's spelling agree.
     """
     from greencompute_protocol import GPU_RATE_CENTS_PER_HOUR
 

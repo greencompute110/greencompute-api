@@ -28,7 +28,7 @@ Remaining credit is forfeited: the balance goes to zero with an
 as it is, so a debt stays on the books. Open crypto invoices are rejected, so a
 payment sent afterwards shows up as an unmatched deposit to refund rather than
 crediting an account nobody can use. Gamma the account spent that is still
-waiting for the weekly gamma limit is given up with the balance: it is
+waiting to be credited is given up with the balance: it is
 counted in what the preview says is lost, and stops waiting.
 """
 from __future__ import annotations

@@ -1,12 +1,11 @@
 """A miner's signature covers the bytes it sent, not a re-serialisation of them.
 
-2026-10-29: adding an optional field to DeploymentStatusUpdate made the control
-plane re-serialise every status report with `"suspended_reason": null`, so the
-bytes it verified no longer matched what nodes (still on the previous protocol)
-had signed: every pulling/starting/ready report got 401 while heartbeats kept
-passing. Every signed miner POST, on the control plane and the validator, now
-verifies the raw request body (the RawBody dependency), so the signature is
-independent of which protocol version each side runs.
+Re-serialising a report (e.g. adding `"suspended_reason": null` for a new
+optional field) changes its bytes, so a signature check over the re-serialised
+form fails between protocol versions. Every signed miner POST, on the control
+plane and the validator, verifies the raw request body (the RawBody
+dependency), so the signature is independent of which protocol version each
+side runs.
 """
 import inspect
 from types import SimpleNamespace

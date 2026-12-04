@@ -17,7 +17,7 @@ GreenCompute uses a Python-first split that mirrors the upstream references:
 
 - `greencompute` for shared protocol and SDK
 - `greencompute-api` for gateway, control-plane, validator, and builder
-- `greencompute-miner` for miner-side services and infra
+- `greencompute-node` for miner-side services and infra
 
 Within each top-level project, code follows the same structure:
 

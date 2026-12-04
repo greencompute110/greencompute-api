@@ -45,7 +45,8 @@ class GPURequirements:
         }
 
 
-AVAILABLE_VRAM = [8, 12, 16, 24, 40, 48, 80, 80, 120]
+#: Per-GPU memory of the card classes rented publicly (RTX 4090, RTX 5090).
+AVAILABLE_VRAM = [24, 32]
 VRAM_OVERHEAD = {"llama": 1.4, "mistral": 1.4, "qwen": 1.4, "deepseek": 1.5, "default": 1.4}
 QUANT_MULTIPLIERS = {"4bit": 0.25, "8bit": 0.5, "fp8": 0.5, "none": 1.0}
 
@@ -68,6 +69,8 @@ def _detect_model_type(config: dict) -> str:
 def _detect_quantization(config: dict) -> str | None:
     if "quantization_config" in config:
         qc = config["quantization_config"]
+        if str(qc.get("quant_method", "")).lower() == "fp8":
+            return "fp8"
         bits = qc.get("bits")
         if bits == 4:
             return "4bit"
@@ -95,14 +98,21 @@ def analyze_model(model_name: str) -> GPURequirements:
     num_layers = _cfg(config, "num_hidden_layers", 32)
 
     vocab_size = _cfg(config, "vocab_size", 32000)
-    param_size = (
-        num_layers
-        * (
-            4 * hidden_size * hidden_size
-            + 8 * hidden_size * (num_attention_heads + (num_key_value_heads or num_attention_heads))
-        )
-        + 2 * hidden_size * vocab_size
+    head_dim = _cfg(config, "head_dim") or hidden_size // num_attention_heads
+    kv_heads = num_key_value_heads or num_attention_heads
+    intermediate = _cfg(config, "intermediate_size") or 4 * hidden_size
+    # Mixture-of-experts: every expert's MLP is held in memory.
+    experts = _cfg(config, "num_local_experts") or _cfg(config, "n_routed_experts")
+    if experts:
+        mlp = 3 * hidden_size * (_cfg(config, "moe_intermediate_size") or intermediate) * experts
+    else:
+        mlp = 3 * hidden_size * intermediate
+    attention = (
+        2 * hidden_size * num_attention_heads * head_dim  # q and o projections
+        + 2 * hidden_size * kv_heads * head_dim  # k and v projections
     )
+    tied = config.get("tie_word_embeddings", (config.get("text_config") or {}).get("tie_word_embeddings", False))
+    param_size = num_layers * (attention + mlp) + vocab_size * hidden_size * (1 if tied else 2)
     bytes_per_param = 2
     total_size_gb = (param_size * bytes_per_param) / (1024**3)
     overhead = VRAM_OVERHEAD.get(model_type, VRAM_OVERHEAD["default"])
@@ -110,7 +120,7 @@ def analyze_model(model_name: str) -> GPURequirements:
     total_vram_gb = total_size_gb * overhead * quant_mult
 
     best_gpus = 8
-    best_vram = 80
+    best_vram = max(AVAILABLE_VRAM)
     for gpu_count in range(1, 9):
         if num_attention_heads % gpu_count != 0 or hidden_size % gpu_count != 0:
             continue

@@ -1,7 +1,7 @@
 # Kimi K3 Coder on GreenCompute — API Guide
 
-Kimi K3 Coder served at a **verified 1,000,000-token context** on **48× RTX 5090
-running on 100% renewable energy**. OpenAI-compatible, so any existing client or
+Kimi K3 Coder served at a **verified 1,000,000-token context** on a **multi-node
+RTX 5090 cluster**. OpenAI-compatible, so any existing client or
 agent framework works by changing two lines.
 
 | | |
@@ -122,7 +122,7 @@ client = OpenAI(base_url="...", api_key="...", timeout=1800.0)
 ### 3. One request at a time
 
 The server runs with `max_running_requests=1`: a single request occupies the
-whole 48-GPU cluster and everything else queues behind it. At a full 1M context
+whole cluster and everything else queues behind it. At a full 1M context
 that is a **~25 minute** block on every other caller.
 
 Do not fan out an agent swarm at this endpoint. If you need concurrency, use one
@@ -249,8 +249,8 @@ immediately after a replica finishes rebuilding, even though the model is up. It
 fails fast (~3s) rather than hanging, and a single retry succeeds — so treat it
 as retryable rather than as an outage.
 
-**On availability, honestly:** k3-coder runs as a single instance across 48 GPUs
-on six nodes with no redundancy. The six ranks are one failure domain — if any
+**On availability, honestly:** k3-coder runs as a single instance spread across
+several nodes with no redundancy. Its ranks are one failure domain — if any
 one dies they all do, and supervision restarts the whole set. Recovery takes
 roughly 10 minutes because 587 GiB of weights must reload. Build in retry, and
 fall back to a smaller catalog model on the same base URL if your agent needs

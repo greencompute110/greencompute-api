@@ -675,7 +675,7 @@ def test_a_wallet_accounts_own_wallet_signs_in_and_cant_be_switched_off_alone(en
     assert sign_in_evm(second)["user_id"] == out["user_id"]
 
 
-# --- security review round 1 -----------------------------------------------------------------
+# --- shut-out keys, notices and limits -------------------------------------------------------
 
 
 def test_keys_made_with_a_wallet_key_go_when_the_wallet_is_shut_out(env):
@@ -758,7 +758,7 @@ def test_a_website_wallet_session_lasts_only_while_the_wallet_may_sign_in(env):
     assert ok()[1] == {"ok": False}
 
 
-# --- security review round 2: website session keys, approvals ---------------------------
+# --- website session keys, approvals ----------------------------------------------------
 
 
 def _web_session(key=EVM_KEY):
@@ -921,7 +921,7 @@ def test_a_wallet_account_adding_an_email_needs_its_wallets_signature(env):
     assert body == {"approved": True, "needed": False}
 
 
-# --- security review round 3 -----------------------------------------------------------------
+# --- races and approvals ---------------------------------------------------------------------
 
 
 def test_a_key_minted_after_its_parent_was_shut_out_is_refused_and_deleted(env, monkeypatch):

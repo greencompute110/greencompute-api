@@ -7,19 +7,15 @@ people we want. This module lets a provider apply with nothing but a **payout
 address**; the platform creates and holds the keypair, registers the neuron on
 their behalf, and forwards their alpha emissions to the address they gave us.
 
-WHY THIS EXISTS AT ALL (2026-09-08): the subnet was publicly criticised —
-including by Bittensor's founder — for concentrating emissions. The live cause
-was not the (never-deployed) payout-accumulator branch but something with the
-same on-chain signature: `miner_whitelist` held exactly ONE hotkey, so
-`_commit_weights_to_chain` resolved one uid and pushed 100% of weight to it
-every epoch. Giving every provider their own hotkey, their own neuron and their
-own uid is what actually distributes emissions. This module is that fix, and
-the friendlier onboarding is the means, not the goal.
+WHY: weights are set per hotkey (one uid each). Giving every provider their own
+hotkey, their own neuron and their own uid means emissions are split per
+provider and not sent to one shared hotkey. The friendlier onboarding is the
+means, not the goal.
 
-CUSTODY IS DELIBERATE AND IT IS REAL CUSTODY. The product owner chose full
-custody (2026-09-08) over browser-side key generation, accepting that the
-platform can move provider funds and that this is a regulated posture for a
-public business. Two consequences are load-bearing here:
+CUSTODY IS DELIBERATE AND IT IS REAL CUSTODY. Keys are generated and held by
+the platform (not in the browser), so the platform can move provider funds;
+this is a regulated posture for a public business. Two consequences are
+load-bearing here:
   * A coldkey mnemonic is a bearer credential for that provider's money. It is
     NEVER stored, logged or returned in plaintext — it reaches the database
     only through the ``SecretBox`` protocol and comes back only for the two
@@ -64,7 +60,7 @@ REGISTRATION_BUFFER = 1.5
 #: TAO left on the coldkey after registration to pay for future extrinsics.
 #: Every payout is a `transfer_stake` and every extrinsic costs a fee; a coldkey
 #: at exactly zero can never pay its owner. Small, but it must be non-zero or
-#: the provider's first payout fails and looks like theft.
+#: the provider's first payout fails and their alpha appears stuck.
 PAYOUT_FEE_RESERVE_TAO = 0.05
 
 #: Don't emit a payout below this. Alpha amounts near the extrinsic fee mean the
@@ -295,8 +291,8 @@ def quote_funding(
     The burn is never hardcoded. It is a market price that moves with subnet
     demand, and a stale constant produces one of two failures: quote too low and
     the provider funds an amount that can no longer register (their TAO sits on
-    a coldkey they don't control, which reads as theft), or quote too high and
-    we overcharge everyone for a number we invented.
+    a coldkey they don't control and cannot recover themselves), or quote too
+    high and we overcharge everyone for a number we invented.
     """
     now = now or datetime.now(UTC)
     burn = float(chain.registration_burn_tao(netuid))

@@ -1,8 +1,8 @@
-"""Admin page fixes (2026-10-17): Network Health and All Deployments took
-minutes because the routing report checked all 7k deployments with several
-queries each and the deployment list carried 14 MB of container logs;
-capacity history had grown to 42M rows. Plus per-GPU-class usage for the
-analytics page and the account behind each catalog submission."""
+"""Admin pages stay fast: the routing report leaves finished deployments
+out, the deployment list caps error text (the detail keeps it), and
+capacity history records changes, not every post, and is pruned in batches.
+Plus per-GPU-class usage for the analytics page and the account behind each
+catalog submission."""
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -140,7 +140,7 @@ def test_gpu_usage_by_class(analytics):
         _running(s, "b", "inference", 1, owner=None)
         _running(s, "a", "pod", 2, state="terminated")
         for i in range(3):  # one customer turned away three times
-            _running(s, None, "pod", 1, state="failed", owner="corbin", wanted=["rtx4090"],
+            _running(s, None, "pod", 1, state="failed", owner="carol", wanted=["rtx4090"],
                      error="no compatible miner capacity available after 10 attempts")
         _running(s, None, "pod", 1, state="failed", owner="ana", wanted=["rtx4090"],
                  error="GPU allocation failed: requested 1 GPUs but only 0 usable free")

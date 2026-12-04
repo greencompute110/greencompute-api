@@ -151,10 +151,49 @@ class ControlPlaneService:
         self.metrics.increment("miner.undrained")
         return miner
 
+    @staticmethod
+    def _not_ahead(observed_at: datetime | None) -> datetime | None:
+        """A report's observed_at, never later than now. The miner sets it, and
+        a report dated ahead would keep its machine looking alive (placed on,
+        billed) long after it went silent. Naive times are taken as UTC."""
+        if observed_at is None:
+            return None
+        if observed_at.tzinfo is None:
+            observed_at = observed_at.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        return now if observed_at > now else observed_at
+
     def record_heartbeat(self, heartbeat: Heartbeat) -> Heartbeat:
+        observed_at = self._not_ahead(heartbeat.observed_at)
+        if observed_at is not None and observed_at != heartbeat.observed_at:
+            heartbeat = heartbeat.model_copy(update={"observed_at": observed_at})
         return self.repository.upsert_heartbeat(heartbeat)
 
     def update_capacity(self, update: CapacityUpdate) -> CapacityUpdate:
+        """A miner's report of its machines. It is the only way a machine
+        enters node_inventory, the on-demand evidence the validator's capacity
+        audit reads (services/validator/src/greencompute_validator/
+        infrastructure/capacity_evidence.py: listed_machines, load_evidence).
+
+        Checked before it gets here: the request is signed by the miner hotkey
+        (sr25519 over the body, nonce and timestamp; shared-secret signing is
+        off by default) and, when whitelist_enabled, the hotkey is whitelisted.
+        Checked here and in the repository: counts fit the protocol schema
+        (gpu_count 1-16), VRAM is corrected to the known value for the model,
+        a report dated ahead of now is stamped now, and a node_id another
+        hotkey reported within node_inventory_timeout_seconds is left out.
+
+        Not checked here: gpu_count and gpu_model are what the node agent
+        sends from its settings (GREENCOMPUTE_GPU_COUNT /
+        GREENCOMPUTE_GPU_MODEL); in its capacity report the agent uses
+        nvidia-smi only to leave out GPUs busy with other processes. The
+        validator's nonce-bearing inference canaries check that a miner's
+        machines serve; they do not count GPUs. The per-epoch result is public
+        at GET /validator/v1/capacity-audit and is recomputed by
+        greencompute-audit."""
+        observed_at = self._not_ahead(update.observed_at)
+        if observed_at is not None and observed_at != update.observed_at:
+            update = update.model_copy(update={"observed_at": observed_at})
         # Miners occasionally report the wrong VRAM because the operator set
         # GREENCOMPUTE_VRAM_GB_PER_GPU to a stale value on the miner host
         # (common case: a 5090 box keeps the old 24GB env from when it was a
@@ -254,12 +293,9 @@ class ControlPlaneService:
 
         One filter for placement AND for every "how many GPUs are free"
         answer (the public pool, `available_gpus` in pricing, the create-time
-        check), so what we advertise can't drift from what can be placed. It
-        did: the pool summed the miners' raw heartbeat over every non-stale
-        node, while placement also skipped drained, unhealthy and cooling-down
-        nodes and subtracted committed reservations, so the site said "1 ready
-        now" while 3 of 3 creates failed with "no compatible miner capacity"
-        (external API user, 2026-10-22).
+        check), so what we advertise can't drift from what can be placed: drained,
+        unhealthy, stale and cooling-down nodes and committed reservations are
+        left out of both.
 
         `deployment_id` scopes the cooldown check to that deployment's own
         failed placements. A deployment not created yet has none, so None
@@ -286,7 +322,7 @@ class ControlPlaneService:
             # Stale heartbeat — mirrors the age threshold `process_unhealthy_miners`
             # uses to kick deployments off a miner. If we don't also filter here,
             # the scheduler re-picks the same stale miner → requeued → re-picked
-            # in a tight infinite loop (observed: 147 events/min on prod).
+            # in a tight infinite loop.
             if heartbeat is not None:
                 hb_ts = heartbeat.observed_at
                 if hb_ts is not None:
@@ -417,12 +453,12 @@ class ControlPlaneService:
                 "scheduling deployment %s: %d eligible nodes out of %d total",
                 deployment_id, len(nodes), total_nodes,
             )
-        # ORCH-C2: derive effective availability from the reservation ledger so
+        # Derive effective availability from the reservation ledger so
         # the miner heartbeat can't clobber the scheduler's committed holds. The
         # reservation sum (per node) is subtracted from physical capacity inside
         # the placement policy; the miner-reported available_gpus is only a
         # ceiling. reserved_by_node is read once here and passed through.
-        # ORCH-C2: derive effective availability from the reservation ledger and
+        # Derive effective availability from the reservation ledger and
         # commit the hold atomically. The read of reserved_gpus_by_node, the
         # placement decision, and the reserve_gpus write must not interleave with
         # another scheduling pass for the same node, or two deployments can pass
@@ -483,7 +519,7 @@ class ControlPlaneService:
         return released
 
     def list_leases(self, hotkey: str) -> list[LeaseAssignment]:
-        # ORCH-H3: 'suspended' leases are returned alongside the active ones so
+        # 'Suspended' leases are returned alongside the active ones so
         # the node-agent's reconcile keeps the lease VISIBLE and does NOT treat
         # it as a fleet-wide orphan to destroy (orphan teardown keys on lease
         # ABSENCE). The lease stays present but flagged 'suspended', which the
@@ -528,7 +564,7 @@ class ControlPlaneService:
         # Terminal states (TERMINATED/FAILED) are absorbing. A miner that posts
         # a stale forward report (READY/STARTING/…) for a deployment the
         # control-plane already terminated/failed (orphan cleanup, scheduler
-        # give-up, the ORCH-M2 give-up double-fire) is a benign race — swallow
+        # give-up, the give-up firing twice) is a benign race — swallow
         # it and return the existing row rather than mutating state, re-firing
         # bus events, or 500ing the miner. This covers BOTH an equal terminal
         # re-report (FAILED→FAILED) and an illegal forward jump out of a
@@ -602,7 +638,7 @@ class ControlPlaneService:
             DeploymentState.PULLING: "activating",
             DeploymentState.STARTING: "activating",
             DeploymentState.READY: "active",
-            # ORCH-H3: a SUSPENDED deployment flips its lease to the new
+            # A SUSPENDED deployment flips its lease to the new
             # 'suspended' value so the node-agent (which reads lease.status)
             # docker-stops the pod. list_leases STILL returns 'suspended' leases
             # so reconcile does NOT treat them as fleet-wide orphans and destroy
@@ -613,7 +649,7 @@ class ControlPlaneService:
         }.get(update.state)
         if assignment_status is not None:
             self.repository.update_assignment_status(update.deployment_id, assignment_status, reason=update.error)
-        # ORCH-C2 / ORCH-H3: a deployment that leaves the running pool releases
+        # A deployment that leaves the running pool releases
         # its authoritative GPU hold so the freed GPUs become schedulable for
         # paying workloads. SUSPENDED frees them (resume re-acquires); terminal
         # states free them permanently. This is the ONLY place a suspend frees a
@@ -729,8 +765,7 @@ class ControlPlaneService:
         Placement is asynchronous, so the exact card isn't known yet. Previously
         the record carried the model default of 10 cents until placement locked
         the real rate (40 for a 4090), so the creation response said $0.10/hr and
-        the bill said $0.40/hr -- an external tester saw this on all 18 of their
-        deployments. Quote the most this deployment can cost instead:
+        the bill said $0.40/hr. Quote the most this deployment can cost instead:
 
           * one allowed GPU model  -> exactly its rate (the common case);
           * several allowed models -> the highest of them;
@@ -1206,9 +1241,7 @@ class ControlPlaneService:
 
         Finished deployments (terminated/failed) never take traffic and pile
         up into thousands of rows, so they're left out, and each lookup is made
-        once per report rather than per deployment: checking every one of 7k
-        deployments with several queries each took 42 s and stalled the
-        Network Health page."""
+        once per report rather than per deployment."""
         observed_at = now or datetime.now(UTC)
         reports: list[dict[str, Any]] = []
         nodes = {node.node_id: node for node in self.repository.list_nodes()}
@@ -1426,7 +1459,7 @@ class ControlPlaneService:
         return saved
 
     def resume_deployment(self, deployment_id: str) -> DeploymentRecord:
-        """ORCH-H3: pod-safe resume of a SUSPENDED deployment — NO destroy &
+        """Pod-safe resume of a SUSPENDED deployment — NO destroy &
         recreate.
 
         Re-acquires the GPU reservation on the SAME (hotkey, node) the
@@ -1691,8 +1724,8 @@ class ControlPlaneService:
           pod_offline_end_after_seconds of silence.
         - Every machine silent at once: nothing is done. That is far more likely
           the control plane being cut off, or an outage at the provider, than
-          every miner failing together (2026-10-14 and 2026-10-16), and there
-          is nowhere to move work to anyway.
+          every miner failing together, and there is nowhere to move work to
+          anyway.
         """
         observed_at = now or datetime.now(UTC)
         reassigned: list[DeploymentRecord] = []
@@ -1739,7 +1772,7 @@ class ControlPlaneService:
             return f"miner heartbeat stale after {int(age)} seconds for hotkey={assignment.hotkey}", age
         if not heartbeat.healthy:
             return f"miner marked unhealthy for hotkey={assignment.hotkey}", None
-        # ORCH-M4: a fresh per-hotkey heartbeat can mask one dead box when
+        # A fresh per-hotkey heartbeat can mask one dead box when
         # several boxes share the hotkey. Each box stamps its own node
         # inventory, so check this assignment's node too.
         node = self._find_node(assignment.node_id)
@@ -2054,7 +2087,7 @@ class ControlPlaneService:
         # Never above the rate quoted at creation, which the one-hour credit
         # check and the website showed. A model with no GPU constraint can be
         # placed on any card with enough memory, including a class that isn't
-        # offered (e.g. a paused 5090), which would otherwise raise its price.
+        # offered right now, which would otherwise raise its price.
         quoted_rate = deployment.hourly_rate_cents or granted_rate
         deployment.hourly_rate_cents = min(granted_rate, quoted_rate)
         deployment.state = DeploymentState.SCHEDULED
@@ -2138,7 +2171,7 @@ class ControlPlaneService:
         if workload is None:
             return None
         was_ready = deployment.model_copy() if deployment.state == DeploymentState.READY else None
-        # ORCH-C2: release the scheduler's GPU hold so the freed GPUs become
+        # Release the scheduler's GPU hold so the freed GPUs become
         # schedulable again. Reservation release is the authoritative free; the
         # adjust_node_capacity increment just keeps the reported value in sync.
         self.repository.release_gpu_reservation(assignment.deployment_id)

@@ -7,9 +7,9 @@ fails loudly; you only notice when the chain doesn't recognise your identity.
 
 This trap has now bitten three separate call sites:
   1. domain/chain.py — fixed previously, its loader docstring documents it.
-  2. application/services.py::generate_audit_report — every audit report was
-     signed by 5H1gEPqV… (derived from the wallet path string) instead of the
-     real validator hotkey 5CCf21ie… (uid 0 on netuid 110).
+  2. application/services.py::generate_audit_report — audit reports were
+     signed by a key derived from the wallet path string instead of the
+     validator hotkey 5CCf21ie… (uid 0 on netuid 110).
   3. transport/routes.py::get_audit_hotkey — the endpoint auditors call to
      fetch the key for verifying those signatures had the same bug, so the
      system was self-consistently wrong and signature checks still passed.

@@ -1,5 +1,5 @@
 """Account events: what a customer's code may want to act on without polling
-every deployment (external API user, request #14, Oct 2026).
+every deployment.
 
 A deployment's change of state is recorded in the same transaction that saves
 it, so no transition is missed and none is recorded that didn't happen. Only

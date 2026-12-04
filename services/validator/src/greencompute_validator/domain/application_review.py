@@ -15,7 +15,7 @@ Design:
   * The *policy* — the hard gates and the final approve/reject — is deterministic
     Python here, so it is explicit, auditable, and unit-testable with fakes.
 
-Policy (all decided by the product owner, 2026-07-13):
+Policy:
   * 100% renewable, hard requirement.
   * Accepted proof: REGO / GoO / REC / I-TRACK only.
   * Certificate must be in the applicant's business name.

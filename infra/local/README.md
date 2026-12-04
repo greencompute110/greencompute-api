@@ -15,6 +15,11 @@ This stack brings up the GreenCompute V1 control plane and two bootstrap miners:
 - Primary miner agent
 - Failover miner agent
 
+The `miner-agent`, `miner-agent-b` and `compute-agent` services point at retired
+repos and do not start; the node agent (greencompute-node) runs as `node-agent`.
+The --check-failover and --check-miner-runtime smoke checks depend on the
+retired services.
+
 ## Bring Up
 
 Run the stack:
@@ -203,7 +208,7 @@ The compose stack expects these runtime secrets and defaults:
 - Postgres: `greencompute` / `greencompute`
 - MinIO: `greencompute` / `greencompute`
 - Registry: local unauthenticated `registry:5000`
-- Miner auth secrets:
+- Miner auth secrets (local-only values for this compose stack; never use them elsewhere):
   - `greencompute-miner-local-secret`
   - `greencompute-miner-failover-secret`
 

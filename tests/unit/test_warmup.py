@@ -1,6 +1,6 @@
-"""Warm-up was a GET with a side effect (external review, Nov 2026): POST is
-now the endpoint; GET still answers, deprecated (out of the spec, with a
-`Deprecation` header and a Link to POST)."""
+"""Warm-up was a GET with a side effect: POST is now the endpoint; GET still
+answers, deprecated (out of the spec, with a `Deprecation` header and a Link
+to POST)."""
 from types import SimpleNamespace
 
 import pytest

@@ -192,9 +192,8 @@ def unbilled_rentals(session, now: datetime) -> list[Finding]:
 
 def stalled_watchers(session, now: datetime) -> list[Finding]:
     """Deposit watchers whose cursor hasn't moved lately: payments on that
-    chain aren't being seen. (The Base watcher sat stuck for five days after
-    the 2026-10-14 outage with nothing but log lines to show for it.) The
-    gamma watcher is a task of its own with its own switch."""
+    chain aren't being seen (a stuck watcher otherwise shows only in its
+    log lines). The gamma watcher is a task of its own with its own switch."""
     def off(name: str) -> bool:
         return os.environ.get(name, "true").strip().lower() in ("0", "false", "no", "off")
 
@@ -224,9 +223,8 @@ def _waited(delta: timedelta) -> str:
 
 def waiting_payments(session, now: datetime) -> list[Finding]:
     """Customers' money waiting on us for more than WAITING_AFTER: a payment
-    review still open, or a payment logged but credited to nobody. (Four
-    reviews sat for up to 18 days in October 2026, one of them a real
-    customer's 11 USDT, with only the first email ever sent about them.)"""
+    review still open, or a payment logged but credited to nobody, so none
+    is left waiting unnoticed."""
     cutoff = now - WAITING_AFTER
     out = []
     reviews = session.execute(

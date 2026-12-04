@@ -1,5 +1,5 @@
-"""Account events and webhooks (external API user, request #14, Oct 2026:
-"polling is the only way to see changes").
+"""Account events and webhooks: a client sees what changed without
+polling each deployment.
 
 Events are written by whatever changes a deployment's state, in the same
 transaction (greencompute_persistence.account_events), and by the low-credit

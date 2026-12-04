@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -47,6 +48,9 @@ from greencompute_protocol import (
     UsageRecord,
     WorkloadSpec,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -210,9 +214,34 @@ class ControlPlaneRepository:
             return [self._to_heartbeat(row) for row in session.scalars(select(HeartbeatORM)).all()]
 
     def upsert_capacity(self, update: CapacityUpdate) -> CapacityUpdate:
+        from greencompute_control_plane.config import settings as _cp_settings
+
         with session_scope(self.session_factory) as session:
             row = session.get(CapacityORM, update.hotkey) or CapacityORM(hotkey=update.hotkey)
-            normalized_nodes = [self._normalize_node(update.hotkey, node, update.observed_at) for node in update.nodes]
+            # A node_id belongs to the hotkey that last reported it. Another
+            # hotkey may take it over only once that owner has been silent
+            # past node_inventory_timeout_seconds (a machine moved to a new
+            # hotkey); until then its report of that node is left out, so one
+            # miner can't take or overwrite another's machine in node_inventory.
+            owner_fresh_after = datetime.now(UTC) - timedelta(
+                seconds=_cp_settings.node_inventory_timeout_seconds
+            )
+            accepted = []
+            for node in update.nodes:
+                held = session.get(NodeInventoryORM, node.node_id)
+                if (
+                    held is not None
+                    and held.hotkey != update.hotkey
+                    and held.observed_at is not None
+                    and _aware(held.observed_at) > owner_fresh_after
+                ):
+                    logger.warning(
+                        "capacity report from %s for node %s ignored: node is held by %s",
+                        update.hotkey, node.node_id, held.hotkey,
+                    )
+                    continue
+                accepted.append(node)
+            normalized_nodes = [self._normalize_node(update.hotkey, node, update.observed_at) for node in accepted]
 
             # Merge by node_id with the existing nodes array. Supports the
             # "single hotkey, multiple physical boxes" deployment pattern
@@ -222,8 +251,6 @@ class ControlPlaneRepository:
             #
             # Stale entries (older than `node_inventory_timeout_seconds`) are
             # dropped here so a dead box's row doesn't linger forever.
-            from greencompute_control_plane.config import settings as _cp_settings
-
             existing = row.nodes or []
             incoming_ids = {n.node_id for n in normalized_nodes}
             stale_cutoff = update.observed_at - timedelta(
@@ -290,9 +317,8 @@ class ControlPlaneRepository:
                 )
         return update
 
-    # Capacity history used to get a row on every capacity post (every few
-    # seconds per node): 42M rows / 13 GB by 2026-10. Now a row is written
-    # when a node's GPU counts change, or every HISTORY_INTERVAL otherwise.
+    # A capacity history row is written when a node's GPU counts change, or
+    # every HISTORY_INTERVAL otherwise, not on every capacity post.
     HISTORY_INTERVAL = timedelta(minutes=10)
 
     def _history_due(self, node_id: str, available: int, total: int, observed_at: datetime) -> bool:
@@ -324,16 +350,38 @@ class ControlPlaneRepository:
             return [self._to_capacity(row) for row in rows]
 
     def adjust_node_capacity(self, hotkey: str, node_id: str, delta_gpus: int) -> CapacityUpdate | None:
-        update = self.get_capacity(hotkey)
-        if update is None:
-            return None
-        for node in update.nodes:
-            if node.node_id == node_id:
-                node.available_gpus += delta_gpus
-                break
-        return self.upsert_capacity(update)
+        """Move one node's available_gpus by `delta_gpus` after a placement or
+        release. Only that node's count changes: no timestamp is touched, so a
+        machine that stopped reporting stays stale even while work lands on
+        another machine of the same hotkey."""
 
-    # --- GPU reservations (ORCH-C2) ---
+        def _adjusted(entry: dict[str, Any]) -> dict[str, Any]:
+            entry = dict(entry)
+            gpu_count = int(entry.get("gpu_count") or 0)
+            ceiling = min(gpu_count, 16) if gpu_count > 0 else 16
+            available = int(entry.get("available_gpus") or 0) + delta_gpus
+            entry["available_gpus"] = max(0, min(ceiling, available))
+            return entry
+
+        with session_scope(self.session_factory) as session:
+            row = session.get(CapacityORM, hotkey)
+            if row is None:
+                return None
+            nodes = [
+                _adjusted(n) if n.get("node_id") == node_id else dict(n)
+                for n in (row.nodes or [])
+                if isinstance(n, dict)
+            ]
+            row.nodes = nodes
+            session.add(row)
+            inventory = session.get(NodeInventoryORM, node_id)
+            if inventory is not None and inventory.hotkey == hotkey and isinstance(inventory.payload, dict):
+                inventory.payload = _adjusted(inventory.payload)
+                session.add(inventory)
+            session.flush()
+            return self._to_capacity(row)
+
+    # --- GPU reservations ---
     #
     # The scheduler's authoritative hold on a block of GPUs. SEPARATE from the
     # miner-reported CapacityORM.available_gpus so a stale/clobbering heartbeat
@@ -559,9 +607,9 @@ class ControlPlaneRepository:
         usage_records and invocation records (the evidence behind a
         customer's charges), lease_history and deployment_events (what
         happened, when, on which machine), plus a last `deleted` event that
-        holds the deployment row itself. Deleting all of it left 10% of usage
-        records and recent charges with no deployment behind them (found
-        2026-10-29). None of these tables has a foreign key to deployments.
+        holds the deployment row itself, so usage records and charges can still
+        be traced to their deployment. None of these tables has a foreign key
+        to deployments.
         Live deployments should be stopped first (GatewayService does)."""
         gpu_by_node = {n.node_id: n.gpu_model for n in self.list_nodes()}
         with session_scope(self.session_factory) as session:

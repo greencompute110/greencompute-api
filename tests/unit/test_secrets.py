@@ -1,4 +1,4 @@
-"""Account secrets (external security review, Nov 2026): GET /platform/secrets
+"""Account secrets: GET /platform/secrets
 returned every value in plain text to any key, even a read-only one, and no
 workload could use a secret. Now no request ever returns a value; names are
 unique; a pod names secrets in metadata.secret_env (a model, its HF token in
@@ -26,7 +26,7 @@ from greencompute_persistence.user_secrets import is_ssh_public_key, resolve_wor
 from greencompute_protocol import DeploymentCreateRequest, WorkloadCreateRequest, WorkloadSpec
 
 VALUE = "hf_live_TOPSECRET_9f8e7d"
-POOL = "pool-pass-0xDEADBEEF"
+DB_PASS = "db-pass-0xDEADBEEF"
 PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f me@laptop"
 AUTH = {"Authorization": "Bearer gk_test"}
 
@@ -57,7 +57,7 @@ def world(tmp_path, monkeypatch):
 
 def _no_values(*bodies):
     text = json.dumps(bodies, default=str)
-    assert VALUE not in text and POOL not in text, text
+    assert VALUE not in text and DB_PASS not in text, text
 
 
 def _secret(w, name, value, headers=AUTH):
@@ -202,11 +202,11 @@ def test_a_read_only_key_cannot_create_one():
 
 def test_a_pod_names_secrets_and_no_read_path_shows_a_value(world):
     _secret(world, "hf-read", VALUE)
-    _secret(world, "pool", POOL)
-    created = _pod(world, {"env": {"SEED": "7"}, "secret_env": {"HF_TOKEN": "hf-read", "POOL_PASS": "pool"}})
+    _secret(world, "db", DB_PASS)
+    created = _pod(world, {"env": {"SEED": "7"}, "secret_env": {"HF_TOKEN": "hf-read", "DB_PASS": "db"}})
     assert created.status_code == 200, created.text
     wl = created.json()
-    assert wl["metadata"]["secret_env"] == {"HF_TOKEN": "hf-read", "POOL_PASS": "pool"}  # names, as given
+    assert wl["metadata"]["secret_env"] == {"HF_TOKEN": "hf-read", "DB_PASS": "db"}  # names, as given
     wid = wl["workload_id"]
     dep = world.cp.create_deployment(DeploymentCreateRequest(workload_id=wid).model_dump() | {"owner_user_id": "ann"})
     responses = [
@@ -354,7 +354,7 @@ def test_rent_gpu_passes_secret_env_through(world, monkeypatch):
 
 def test_a_reported_error_quoting_docker_run_is_masked_before_it_is_stored(world, monkeypatch):
     """str(TimeoutExpired) of a pod's `docker run` is its whole argv, every
-    -e VAR=value (external review, Nov 2026). The control plane masks the
+    -e VAR=value. The control plane masks the
     workload's values (and any -e value) before last_error, the event, the
     lease reason or the bus see it."""
     import subprocess
@@ -362,12 +362,12 @@ def test_a_reported_error_quoting_docker_run_is_masked_before_it_is_stored(world
     from greencompute_protocol import DeploymentState, DeploymentStatusUpdate
 
     _secret(world, "hf-read", VALUE)
-    wid = _pod(world, {"env": {"SEED": "7", "POOL_PASS": POOL, "WORKER": "rig-07"},
+    wid = _pod(world, {"env": {"SEED": "7", "DB_PASS": DB_PASS, "WORKER": "job-07"},
                        "secret_env": {"HF_TOKEN": "hf-read"}}).json()["workload_id"]
     dep = world.cp.create_deployment(DeploymentCreateRequest(workload_id=wid).model_dump() | {"owner_user_id": "ann"})
     published = []
     monkeypatch.setattr(world.cp.bus, "publish", lambda subject, payload: published.append(payload))
-    argv = ["docker", "run", "-d", "-e", f"HF_TOKEN={VALUE}", "-e", f"POOL_PASS={POOL}", "-e", "SEED=7",
+    argv = ["docker", "run", "-d", "-e", f"HF_TOKEN={VALUE}", "-e", f"DB_PASS={DB_PASS}", "-e", "SEED=7",
             "-e", "ROTATED=old-value-not-known-any-more", "-e", "AUTHORIZED_KEYS=ssh-ed25519 AAAA\nssh-rsa BBBB", "img"]
     error = f"docker not available: {subprocess.TimeoutExpired(argv, 600)}"
     for state in (DeploymentState.SCHEDULED, DeploymentState.FAILED):
@@ -385,8 +385,8 @@ def test_a_reported_error_quoting_docker_run_is_masked_before_it_is_stored(world
 def test_masking_keeps_short_values_and_masks_shell_style_flags():
     from greencompute_persistence.user_secrets import mask_values
 
-    text = "failed at step 7: docker run -e HF_TOKEN=abc123 --env=POOL=xyz img"
-    assert mask_values(text, []) == "failed at step 7: docker run -e HF_TOKEN=*** --env=POOL=*** img"
+    text = "failed at step 7: docker run -e HF_TOKEN=abc123 --env=DB=xyz img"
+    assert mask_values(text, []) == "failed at step 7: docker run -e HF_TOKEN=*** --env=DB=*** img"
     assert mask_values(None) is None
 
 
@@ -396,7 +396,7 @@ def test_a_miner_without_a_lease_gets_no_renter_data_and_lists_only_its_own(worl
     workload only for a lease it holds (start, or resuming a model)."""
     wid = world.cp.repository.upsert_workload(WorkloadSpec(
         name="job", image="pytorch", kind="pod", owner_user_id="ann",
-        metadata={"env": {"POOL_PASS": POOL}, "command": "./mine.sh --pass x", "hf_token": VALUE,
+        metadata={"env": {"DB_PASS": DB_PASS}, "command": "./train.sh --pass x", "hf_token": VALUE,
                   "ssh_public_keys": [PUBKEY], "volume_size_gb": 80, "wallet_private_key": "k"})).workload_id
     other_wid = world.cp.repository.upsert_workload(WorkloadSpec(
         name="bobs", image="pytorch", kind="pod", owner_user_id="bob")).workload_id
@@ -413,7 +413,7 @@ def test_a_miner_without_a_lease_gets_no_renter_data_and_lists_only_its_own(worl
     stranger = client.get(f"/miner/v1/workloads/{wid}", headers={"X-Miner-Hotkey": "hk-other"}).json()
     assert stranger["metadata"] == {"volume_size_gb": 80}
     mine = client.get(f"/miner/v1/workloads/{wid}", headers={"X-Miner-Hotkey": "hk-runs-it"}).json()
-    assert mine["metadata"]["env"] == {"POOL_PASS": POOL} and mine["metadata"]["ssh_public_keys"] == [PUBKEY]
+    assert mine["metadata"]["env"] == {"DB_PASS": DB_PASS} and mine["metadata"]["ssh_public_keys"] == [PUBKEY]
 
     def listed(hotkey):
         body = client.get("/miner/v1/workloads", headers={"X-Miner-Hotkey": hotkey}).text

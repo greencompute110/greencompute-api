@@ -1,4 +1,4 @@
-"""Private models are charged by the hour, like GPU rentals (owner decision,
+"""Private models are charged by the hour, like GPU rentals (since
 2026-10-19): the GPU's hourly rate × its GPU count, by the minute, only while
 READY. Requests to one aren't charged per token, whoever makes them; shared
 catalog models still are. A private model that was already running when this

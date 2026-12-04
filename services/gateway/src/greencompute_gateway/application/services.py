@@ -98,6 +98,10 @@ from greencompute_gateway.transport.security import metrics as gateway_metrics
 #: requests can never decide it: long requests running out of time on a
 #: healthy model leave it alone, a wedged engine is caught even with one
 #: customer's traffic. A canary that passes ends the streak.
+#: This is a routing health check, not one of the validator's probes. Those
+#: are nonce-bearing `inference_verification` challenges (services/validator
+#: domain/capacity.py `probe_counts`); the audit's incentive uses their pass
+#: rate, and they are recorded in each signed epoch report.
 CANARY_AFTER_FAILURES = int(os.getenv("GREENCOMPUTE_CANARY_AFTER_FAILURES", "5"))
 #: How long a canary may take (it asks for 1 token).
 CANARY_TIMEOUT_SECONDS = float(os.getenv("GREENCOMPUTE_CANARY_TIMEOUT_SECONDS", "20"))
@@ -131,8 +135,8 @@ def _without_null_tool_choice(request: ChatCompletionRequest) -> ChatCompletionR
 def _external_model_upstreams() -> dict[str, str]:
     """model_id -> base URL for models served OUTSIDE the miner fleet.
 
-    Some models run on hardware the platform does not manage (e.g. a 48-GPU
-    SGLang cluster with its own distributed runtime). They still belong on the
+    Some models run on hardware the platform does not manage (e.g. a
+    multi-node SGLang cluster with its own distributed runtime). They still belong on the
     public OpenAI-compatible surface so callers select them by `model` exactly
     like any catalog model -- one base URL, many models, rather than a bespoke
     path or subdomain per deployment.
@@ -217,8 +221,8 @@ class NoCapacityError(Exception):
     to the client, from a GPU we never had. The route turns it into a 503 with
     Retry-After; nothing is created, so a retry can't rent twice.
 
-    The message never says how many GPUs are free (the owner keeps fleet
-    numbers private); it says what to do instead: join the waitlist or ask
+    The message never says how many GPUs are free (fleet numbers are
+    not published); it says what to do instead: join the waitlist or ask
     the team for more. The counts stay on the exception for logs and tests.
     """
 
@@ -423,8 +427,8 @@ class SecretReferenceError(ValueError):
         super().__init__("; ".join(f"{'.'.join(str(p) for p in e['loc'][1:])}: {e['msg']}" for e in errors))
 
 
-#: The most GPUs on one machine when no machine is registered to say (the
-#: fleet's are 8-GPU boxes). GREENCOMPUTE_MAX_GPUS_PER_MACHINE overrides it.
+#: The most GPUs on one machine when no machine is registered to say (8, a
+#: common server size). GREENCOMPUTE_MAX_GPUS_PER_MACHINE overrides it.
 DEFAULT_MAX_GPUS_PER_MACHINE = 8
 
 
@@ -699,9 +703,8 @@ class GatewayService:
             if existing is not None:
                 return existing
         # `username` carries a UNIQUE index but the UI sends the user's DISPLAY
-        # NAME, which is not unique — two people called "Mark" collided and the
-        # INSERT 500'd, leaving the user with no platform account + a null
-        # greenfApiKey (which then black-screened them on the client). Resolve
+        # NAME, which is not unique; a collision would fail the INSERT and leave
+        # the user with no platform account and no API key. Resolve
         # to a free username before inserting so a common name never blocks
         # signup.
         username = self._unique_username(request.username, request.email)
@@ -990,9 +993,8 @@ class GatewayService:
         builds = self.builder.list_builds()
         if admin:
             return builds
-        # Own builds only. `public` used to expose every user's self-flagged
-        # image to every API key with no review step -- an external tester found
-        # a probing image ("dnslog-...") in the shared listing. Until there is a
+        # Own builds only. With no review step, `public` would show any user's
+        # self-flagged image to every API key. Until there is a
         # curated/reviewed catalog, a user's images are visible to that user.
         return [build for build in builds if build.owner_user_id == user_id]
 
@@ -1062,9 +1064,8 @@ class GatewayService:
         builds = self.builder.list_image_history(image)
         if admin:
             return builds
-        # Own builds only. `public` used to expose every user's self-flagged
-        # image to every API key with no review step -- an external tester found
-        # a probing image ("dnslog-...") in the shared listing. Until there is a
+        # Own builds only. With no review step, `public` would show any user's
+        # self-flagged image to every API key. Until there is a
         # curated/reviewed catalog, a user's images are visible to that user.
         return [build for build in builds if build.owner_user_id == user_id]
 
@@ -1635,7 +1636,10 @@ class GatewayService:
             raise KeyError(f"bare-metal inquiry not found: {inquiry_id}")
         return updated
 
-    # --- GPU capacity overrides (admin-controlled cluster size) ------------
+    # --- GPU capacity overrides: staff-set counts per GPU class for the
+    # control plane's gpu-pool admin view. They never change public
+    # availability or rentable_now, the network report or the validator's
+    # capacity evidence. ---
 
     def list_gpu_capacity_overrides(self) -> list[GpuCapacityOverride]:
         return self.repository.list_gpu_capacity_overrides()
@@ -1651,6 +1655,12 @@ class GatewayService:
     # --- Provider server onboarding ----------------------------------------
 
     def _hotkey_whitelisted(self, hotkey: str) -> bool:
+        """Whether the hotkey is on the miner whitelist (miner_whitelist; staff
+        add entries through the validator's admin /validator/v1/whitelist).
+        The validator's capacity evidence uses the same list: a machine not
+        assigned to a provider with a miner hotkey counts only under a
+        whitelisted hotkey (services/validator
+        infrastructure/capacity_evidence.py)."""
         from greencompute_persistence import session_scope
         from greencompute_persistence.orm import MinerWhitelistORM
 
@@ -2984,7 +2994,12 @@ class GatewayService:
 
         The accrual table is **reporting-only** — it does not create a
         liability. Miners earn from TAO emissions via the subnet's weight
-        snapshot (publish_weight_snapshot). The `cents_earned` column is
+        snapshot (publish_weight_snapshot). When the validator's
+        weights_from_capacity_audit is on, that snapshot is
+        capacity_audit.incentive (verified GPUs at list price; on-demand GPUs
+        counted while online x probe pass rate), and the report's
+        `incentive.in_use` says whether it was. `cents_earned` is never read
+        by the validator and does not feed weights. The `cents_earned` column is
         kept so a future miner dashboard can show "you served N requests
         worth ~$X equivalent this week." If you later want to run direct
         fiat payouts, a separate batch job signs transactions with the
@@ -3034,8 +3049,8 @@ class GatewayService:
             self.metrics.increment("inference.debit.shortfall")
 
         # Debit succeeded → accrue the miner's cut. Accrual captures the
-        # full revenue for now; payout split + on-chain transfer is a later
-        # admin job (see plan §2E out-of-scope notes).
+        # full revenue for now; a payout split and on-chain transfer are not
+        # done here.
         if deployment and deployment.hotkey:
             try:
                 billing.accrue_miner_payout(

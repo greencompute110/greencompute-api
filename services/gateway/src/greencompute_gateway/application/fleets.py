@@ -4,9 +4,9 @@ A fleet is a target count of rentals from one workload. The fleet loop
 (`fleet_loop`, started with the gateway) brings each active fleet to its
 target every 30 seconds:
 
-- `replace=True` (keep N running, request #13): whenever a member stops or
+- `replace=True` (keep N running): whenever a member stops or
   fails, a new one is started in its place, under the same name.
-- `replace=False` (start N as they free up, #3/#31): members are started until
+- `replace=False` (start N as they free up): members are started until
   `target` of them have run; members that end are not replaced, and the fleet
   is `completed` once all have.
 
@@ -27,9 +27,6 @@ say), the fleet pauses with the reason; resuming it clears that count.
 Every change to a fleet (the loop's pass, create, update, stop) runs under a
 per-fleet lock (a thread lock, and a Postgres advisory lock across processes),
 so a request and the loop can't both start the same members.
-
-An external API user asked for this (Oct 2026): "I had to build a separate
-watchdog that checks every 10 minutes and re-rents."
 """
 from __future__ import annotations
 

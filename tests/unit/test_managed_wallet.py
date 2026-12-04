@@ -27,9 +27,9 @@ from greencompute_validator.domain.managed_wallet import (
     quote_funding,
 )
 
-# A real Bittensor hotkey (the team fleet key) and a well-known Substrate
-# address — both must validate, or the checksum implementation is wrong.
-REAL_HOTKEY = "5FmpATtoNvMUisuqPNeanXxXDkhaDpYJShCNi4Xm4cXkwWKH"
+# Two well-known dev addresses (//Bob, //Alice): both must validate, or the
+# checksum implementation is wrong.
+VALID_SS58 = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"  # //Bob
 ALICE = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
 PROVIDER_ADDR = ALICE
 
@@ -38,7 +38,7 @@ class FakeFactory:
     """Deterministic keypair source. Yields distinct addresses per call."""
 
     def __init__(self, addresses=None):
-        self._addresses = list(addresses or [REAL_HOTKEY, ALICE])
+        self._addresses = list(addresses or [VALID_SS58, ALICE])
         self.calls = 0
 
     def create_keypair(self):
@@ -94,7 +94,7 @@ def _wallet(**over):
     base = dict(
         wallet_id="w1",
         application_id="app1",
-        coldkey_ss58=REAL_HOTKEY,
+        coldkey_ss58=VALID_SS58,
         hotkey_ss58=ALICE,
         coldkey_mnemonic_enc="enc(c)",
         hotkey_mnemonic_enc="enc(h)",
@@ -110,17 +110,17 @@ def _wallet(**over):
 
 
 def test_real_bittensor_addresses_validate():
-    assert is_valid_ss58(REAL_HOTKEY)
+    assert is_valid_ss58(VALID_SS58)
     assert is_valid_ss58(ALICE)
 
 
 @pytest.mark.parametrize(
     "bad,label",
     [
-        (REAL_HOTKEY[:-1] + "G", "single-character typo"),
-        (REAL_HOTKEY[:-3] + "KWH", "transposed characters"),
-        (REAL_HOTKEY[:-1], "truncated"),
-        (REAL_HOTKEY[:-1] + "0", "non-base58 character"),
+        (VALID_SS58[:-1] + "G", "single-character typo"),
+        (VALID_SS58[:-3] + VALID_SS58[-2] + VALID_SS58[-3] + VALID_SS58[-1], "transposed characters"),
+        (VALID_SS58[:-1], "truncated"),
+        (VALID_SS58[:-1] + "0", "non-base58 character"),
         ("0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb1", "ethereum address"),
         ("", "empty"),
     ],
@@ -195,7 +195,7 @@ def test_provisioning_rejects_an_invalid_payout_address():
         provision_wallet(
             FakeFactory(), FakeBox(),
             wallet_id="w1", application_id="app1",
-            payout_address=REAL_HOTKEY[:-1] + "G", quote=_quote(),
+            payout_address=VALID_SS58[:-1] + "G", quote=_quote(),
         )
 
 
@@ -204,7 +204,7 @@ def test_provisioning_refuses_identical_coldkey_and_hotkey():
     # illusion — the "hotkey" would be able to move funds.
     with pytest.raises(ValueError, match="identical"):
         provision_wallet(
-            FakeFactory([REAL_HOTKEY, REAL_HOTKEY]), FakeBox(),
+            FakeFactory([VALID_SS58, VALID_SS58]), FakeBox(),
             wallet_id="w1", application_id="app1",
             payout_address=PROVIDER_ADDR, quote=_quote(),
         )
@@ -335,7 +335,7 @@ def test_implausible_alpha_readings_are_refused_not_clamped(bad):
 def test_payout_revalidates_the_destination_at_send_time():
     # The address passed validation at intake, but a hand-edited or badly
     # migrated row must not send a provider's earnings into the void.
-    corrupted = _wallet(state=WalletState.ACTIVE, payout_address=REAL_HOTKEY[:-1] + "G")
+    corrupted = _wallet(state=WalletState.ACTIVE, payout_address=VALID_SS58[:-1] + "G")
     p = plan_payout(corrupted, accrued_alpha=5.0)
     assert not p.should_pay and "not a valid SS58" in p.reason
 

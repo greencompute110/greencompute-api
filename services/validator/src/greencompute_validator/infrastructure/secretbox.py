@@ -24,10 +24,8 @@ WHAT IT DOES NOT PROTECT AGAINST, STATED PLAINLY
     this does not. That is a deliberate, documented gap for launch, and it is
     the first thing to close if the number of custodied providers grows.
   * Insider access. There is no split-knowledge or dual-control here — one
-    operator with production access can decrypt everything. Note the fleet has
-    an unresolved history on exactly this axis (2026-06-10: a GPU-stealing
-    binary appeared on .12 and all five candidate SSH keys belonged to the
-    team). Access logging on decrypt is the minimum compensating control.
+    operator with production access can decrypt everything. Access logging on
+    decrypt is the minimum compensating control.
 
 FORMAT: ``v1:<b64 nonce>:<b64 ciphertext||tag>``. The version prefix exists so a
 future rotation to KMS-wrapped data keys can be introduced without a migration

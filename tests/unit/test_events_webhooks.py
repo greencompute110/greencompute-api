@@ -1,9 +1,10 @@
-"""Account events and webhooks (request #14): every change a client acts on
+"""Account events and webhooks: every change a client acts on
 is recorded with the change itself, readable as a feed and pushed, signed, to
 the customer's HTTPS endpoint, in order and at least once, without letting a
 webhook URL reach our own network."""
 import hashlib
 import hmac
+import ipaddress
 import json
 import shutil
 import socket
@@ -175,7 +176,7 @@ def test_bad_urls_are_refused_with_the_reason(cp, url, error):
 
 
 @pytest.mark.parametrize("address", [
-    "127.0.0.1", "10.0.0.5", "172.16.106.10", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
+    "127.0.0.1", "10.0.0.5", "172.16.0.10", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
     "::1", "fe80::1", "fc00::1", "::ffff:10.0.0.1", "224.0.0.1",
 ])
 def test_a_url_that_resolves_inside_any_private_network_is_refused(cp, monkeypatch, address):
@@ -406,8 +407,10 @@ def test_routes_are_in_the_spec_and_scoped():
 
 
 def test_our_own_servers_are_refused_even_though_their_addresses_are_public(monkeypatch):
+    monkeypatch.setattr(webhook_http, "_DEFAULT_DENY", "1.2.3.0/24")
+    assert ipaddress.ip_address("1.2.3.4").is_global
     monkeypatch.setattr(webhook_http.socket, "getaddrinfo",
-                        lambda host, port, **kw: [(socket.AF_INET, 1, 6, "", ("217.138.104.88", port))])
+                        lambda host, port, **kw: [(socket.AF_INET, 1, 6, "", ("1.2.3.4", port))])
     with pytest.raises(webhook_http.WebhookURLError, match="doesn't resolve to a public address"):
         webhook_http.resolve_public("our-server.example.com", 28001)
 
@@ -509,9 +512,10 @@ def test_only_webhooks_with_something_new_are_picked_up(cp):
 
 
 def test_extra_denied_ranges_add_to_ours(monkeypatch):
+    monkeypatch.setattr(webhook_http, "_DEFAULT_DENY", "1.2.3.0/24")
     monkeypatch.setenv("GREENCOMPUTE_WEBHOOK_DENY_CIDRS", "203.0.113.0/24")
     nets = [str(n) for n in webhook_http._denied_networks()]
-    assert "217.138.104.0/24" in nets and "203.0.113.0/24" in nets
+    assert "1.2.3.0/24" in nets and "203.0.113.0/24" in nets
 
 
 def test_the_leader_is_always_this_process_without_postgres(cp):

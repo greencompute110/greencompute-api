@@ -1,4 +1,4 @@
-"""POST /mcp: Green Compute as an MCP server (request #26). Each tool runs as
+"""POST /mcp: Green Compute as an MCP server. Each tool runs as
 its REST request (so a scoped key's scopes apply), errors come back as tool
 results with the API's error object, and no SSH private key is ever returned."""
 from types import SimpleNamespace
@@ -91,7 +91,7 @@ def test_any_valid_key_may_connect_and_each_tool_runs_as_its_rest_call(client):
 
     def fake_list(state, authorization, x_api_key):
         calls.append((current_request_route.get(), state, authorization))
-        return [{"deployment_id": "d1", "state": "ready", "name": "rig", "last_error": "x" * 400}]
+        return [{"deployment_id": "d1", "state": "ready", "name": "job", "last_error": "x" * 400}]
     mp.setattr(routes, "list_deployments", fake_list)
     result = call(c, "list_rentals")
     assert calls == [(("GET", "/platform/deployments"), mcp_module.ACTIVE_STATES, "Bearer gk_test")]
@@ -126,17 +126,17 @@ def test_rent_builds_the_quickstart_request_and_scopes_each_step(client):
 
     def dep(payload, response, authorization, x_api_key, idempotency_key):
         steps.append(("deployment", current_request_route.get(), payload.model_dump(exclude_none=True), idempotency_key))
-        return {"deployment_id": "d9", "state": "pending", "name": "rig-1"}
+        return {"deployment_id": "d9", "state": "pending", "name": "job-1"}
     mp.setattr(routes, "create_workload", wl)
     mp.setattr(routes, "create_deployment", dep)
-    result = call(c, "rent_gpu", {"ssh_public_keys": ["ssh-ed25519 AAAA me"], "gpu_count": 2, "name": "rig-1",
-                                  "command": "./mine.sh", "restart_policy": "always", "idempotency_key": "abc"})
+    result = call(c, "rent_gpu", {"ssh_public_keys": ["ssh-ed25519 AAAA me"], "gpu_count": 2, "name": "job-1",
+                                  "command": "./train.sh", "restart_policy": "always", "idempotency_key": "abc"})
     (_, wl_route, workload, wl_idem), (_, dep_route, body, dep_idem) = steps
     assert wl_route == ("POST", "/platform/workloads") and dep_route == ("POST", "/platform/deployments")
     req = workload["requirements"]
     assert (req["gpu_count"], req["supported_gpu_models"], req["min_vram_gb_per_gpu"], req["cpu_cores"]) == (2, ["rtx4090"], 24, 16)
-    assert workload["metadata"]["command"] == "./mine.sh" and workload["metadata"]["restart_policy"] == "always"
-    assert body["workload_id"] == "w9" and body["name"] == "rig-1"
+    assert workload["metadata"]["command"] == "./train.sh" and workload["metadata"]["restart_policy"] == "always"
+    assert body["workload_id"] == "w9" and body["name"] == "job-1"
     assert (wl_idem, dep_idem) == ("abc:workload", "abc")  # a retry never rents twice
     assert result["structuredContent"]["rental"]["deployment_id"] == "d9"
 
@@ -270,7 +270,7 @@ def test_rental_tools_return_the_flat_rest_object_and_the_old_summary(client):
     """REST returns the deployment flat; MCP nested it under `rental`. Both now
     (the nested key stays for clients that read it)."""
     c, _, mp = client
-    rest = {"deployment_id": "d9", "workload_id": "w9", "state": "pending", "name": "rig-1",
+    rest = {"deployment_id": "d9", "workload_id": "w9", "state": "pending", "name": "job-1",
             "hourly_rate_cents": 40, "requested_instances": 1}
     mp.setattr(routes, "create_workload", lambda payload, response, **k: {"workload_id": "w9"})
     mp.setattr(routes, "create_deployment", lambda *a, **k: dict(rest))
@@ -313,15 +313,15 @@ def test_renting_the_same_machine_again_reuses_its_workload(client, tmp_path):
     same settings reuse the workload made the first time."""
     c, _, mp = client
     gw, key, started = _real_world(tmp_path, mp)
-    first = _rent(c, command="./mine.sh", env={"POOL": "eu"}, gpu_count=2)
-    again = _rent(c, command="./mine.sh", env={"POOL": "eu"}, gpu_count=2)
+    first = _rent(c, command="./train.sh", env={"REGION": "eu"}, gpu_count=2)
+    again = _rent(c, command="./train.sh", env={"REGION": "eu"}, gpu_count=2)
     assert started[0] == started[1] and (first["workload_reused"], again["workload_reused"]) == (False, True)
     wl = gw.control_plane.repository.get_workload(started[0])
     assert wl.metadata["created_by_tool"] == mcp_module.RENT_GPU_MARK and wl.owner_user_id == "u1"
     # Anything different is a different workload.
-    for change in ({"env": {"POOL": "us"}}, {"gpu_count": 1}, {"image": "ubuntu:24.04"}, {"disk_gb": 80},
-                   {"name": "rig-2"}, {"command": "./other.sh"}):
-        out = _rent(c, **{"command": "./mine.sh", "env": {"POOL": "eu"}, "gpu_count": 2, **change})
+    for change in ({"env": {"REGION": "us"}}, {"gpu_count": 1}, {"image": "ubuntu:24.04"}, {"disk_gb": 80},
+                   {"name": "job-2"}, {"command": "./other.sh"}):
+        out = _rent(c, **{"command": "./train.sh", "env": {"REGION": "eu"}, "gpu_count": 2, **change})
         assert out["workload_reused"] is False, change
     assert len(set(started)) == 7
 

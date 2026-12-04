@@ -1,11 +1,10 @@
 """How rented out each GPU model is, as one of four words the public may see.
 
-The review team's "Demand and Availability Marketing" doc: the site and the API
-say whether a model is available, almost fully rented or fully rented, never
-how many GPUs are free or how big the fleet is. Every public answer (the price
-list, the GPU pool, the website's banners and badges) is this one function of
-the scheduler's own count, so they can't disagree, and `available_now` is false
-exactly when nothing of that model can be rented.
+The site and the API say whether a model is available, almost fully rented
+or fully rented, never how many GPUs are free or how big the fleet is. Every
+public answer (the price list, the GPU pool, the website's banners and badges)
+is this one function of the scheduler's own count, so they can't disagree, and
+`available_now` is false exactly when nothing of that model can be rented.
 """
 from __future__ import annotations
 
@@ -18,8 +17,8 @@ logger = logging.getLogger(__name__)
 AVAILABLE = "available"
 ALMOST_FULLY_RENTED = "almost_fully_rented"
 FULLY_RENTED = "fully_rented"
-# No live fleet at all (the 5090 while it is paused, every node of a model
-# drained). Saying "rented out" then would be scarcity we made up.
+# No live fleet at all (no machine of that model reporting, or every node
+# of a model drained). Saying "rented out" then would be scarcity we made up.
 ON_REQUEST = "on_request"
 
 STATES = (AVAILABLE, ALMOST_FULLY_RENTED, FULLY_RENTED, ON_REQUEST)

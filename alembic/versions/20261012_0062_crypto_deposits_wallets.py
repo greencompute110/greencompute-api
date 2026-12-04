@@ -1,8 +1,8 @@
 """crypto top-ups: unique invoice amounts, deposit log, verified wallets
 
 Deposit addresses are shared, so the watcher decides whose payment it is from
-the amount alone. Two users opening $20 invoices were both told to send exactly
-20 USDC, and the first payment credited whoever opened first.
+the amount alone; two pending invoices at one address must never ask for the
+same amount.
 
 - crypto_invoices.amount_units: the exact amount to send, in millionths, made
   unique among pending invoices at the same address by a partial unique index.

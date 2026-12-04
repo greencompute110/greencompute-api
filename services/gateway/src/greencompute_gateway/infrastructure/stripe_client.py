@@ -46,8 +46,7 @@ def create_checkout_session(amount_cents: int, user_id: str) -> tuple[str, str]:
     """Create a Stripe Checkout Session. Returns (session_id, checkout_url).
 
     Payment methods come from the Stripe Dashboard settings: newer Stripe API
-    versions reject `payment_method_types` outright (which broke every card
-    top-up once the gateway picked up stripe 16)."""
+    versions (stripe 16+) reject `payment_method_types` outright."""
     stripe = _get_stripe()
     try:
         session = stripe.checkout.Session.create(
@@ -80,9 +79,8 @@ def verify_webhook_signature(payload: bytes, sig_header: str) -> dict:
 
     `stripe.Webhook.construct_event` returns a `stripe.Event` StripeObject.
     Across stripe-python versions that object does NOT reliably expose dict's
-    `.get()` (attribute access routes through __getattr__ and raises), which
-    made the webhook handler 500 on every event — so no Stripe payment ever
-    credited. construct_event still does the signature validation we need;
+    `.get()` (attribute access routes through __getattr__ and raises), so the
+    handler can't rely on it. construct_event still does the signature validation we need;
     we then hand back `json.loads(payload)` (the same authenticated bytes) so
     the caller can use ordinary dict access safely.
     """
@@ -109,7 +107,7 @@ def retrieve_checkout_session(stripe_session_id: str) -> dict:
         "payment_status": getattr(s, "payment_status", None),  # "paid" when captured
         "amount_total": getattr(s, "amount_total", None),
         # PaymentIntent id ("pi_..."), the join key for refund/dispute webhooks
-        # back to this top-up. NULL until the customer pays. (BILL-M1 Part B)
+        # back to this top-up. NULL until the customer pays.
         "payment_intent": _payment_intent_id(getattr(s, "payment_intent", None)),
     }
 

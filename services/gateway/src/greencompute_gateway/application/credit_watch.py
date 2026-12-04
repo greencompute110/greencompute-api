@@ -20,8 +20,7 @@ the control plane's `hourly_charge_cents`, the meter's own rule.
 
 Both sweeps run from `credit_watch_loop`, started with the gateway: a sweep
 rather than a hook on every top-up path (card, invoice, verified wallet,
-review, admin), so no path can forget it. An external API user asked for both
-(Oct 2026): "suspended cards sit idle until someone notices".
+review, admin), so no path can forget it.
 """
 from __future__ import annotations
 

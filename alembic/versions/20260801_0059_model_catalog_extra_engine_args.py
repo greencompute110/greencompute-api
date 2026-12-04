@@ -13,10 +13,9 @@ ADMIN-ONLY by construction (the catalog is admin-managed). The values become
 container argv and env, and the multi-node launcher builds a `sh -c` script, so
 the protocol layer rejects shell metacharacters and the launcher shlex-quotes.
 
-This is the FOURTH time the same trap has bitten: a field added to the pydantic
+Same pitfall as multi_node (0057), max_model_len and image_override (0058): a field added to the pydantic
 model and written into the workload runtime is silently dropped on save when
-there is no column to persist it (see multi_node in 0056, max_model_len, and
-image_override in 0058). A catalog round-trip test is the only reliable guard.
+there is no column to persist it. A catalog round-trip test is the only reliable guard.
 
 Strictly additive, reversible.
 

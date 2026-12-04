@@ -55,13 +55,14 @@ def _miner_owned_deployment(
 def _endpoint_is_on_the_miners_machines(hotkey: str, deployment_id: str, endpoint: str) -> bool:
     """Whether an address a miner reports for a deployment is on one of its
     own machines. A model's address is where the gateway sends customers'
-    requests, with the node secret in a header: on 1 December 2026 a caller
-    signed in as the operator miner reported a third party's tunnel as the
-    address of both catalog models. An http(s) address must be
+    requests, with the node secret in a header, so it must be on the reporting
+    miner's own machines. An http(s) address must be
     `<a machine's agent address>/inference/<id>` (or `/vms/<id>`), the form
     the node agent reports. Other schemes (a pod's `ssh://user@host:port`)
     and miners whose machines don't report an agent address are not judged
-    here."""
+    here. The agent address is the one the miner's own capacity report gives;
+    this binds a model's endpoint to it, it does not prove where the machine
+    is."""
     from urllib.parse import urlsplit
 
     try:
@@ -154,6 +155,10 @@ def capacity(
     x_miner_timestamp: str | None = Header(default=None, alias="X-Miner-Timestamp"),
     x_miner_auth_mode: str | None = Header(default=None, alias="X-Miner-Auth-Mode"),
 ) -> CapacityUpdate:
+    """A miner's report of its machines: the only way a machine enters
+    node_inventory, the on-demand evidence the validator's capacity audit
+    reads. See ControlPlaneService.update_capacity for what is and is not
+    checked."""
     require_miner_request(
         payload.hotkey,
         raw_body,
@@ -472,6 +477,11 @@ def miner_scores(
     x_miner_timestamp: str | None = Header(default=None, alias="X-Miner-Timestamp"),
     x_miner_auth_mode: str | None = Header(default=None, alias="X-Miner-Auth-Mode"),
 ) -> dict:
+    """The control plane keeps no scores and returns {}. What each miner
+    committed, what was verified, the verdict and the weights by audited
+    capacity are public at GET /validator/v1/capacity-audit, part of the
+    signed report at /validator/v1/audit/reports/{epoch_id};
+    greencompute-audit recomputes them."""
     hotkey = x_miner_hotkey or ""
     require_miner_request(hotkey, b"", x_miner_hotkey, x_miner_signature, x_miner_nonce, x_miner_timestamp, x_miner_auth_mode=x_miner_auth_mode)
     return {}
@@ -810,7 +820,7 @@ def resume_deployment(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
-    """ORCH-H3: pod-safe resume — flips a SUSPENDED deployment's lease back to
+    """Pod-safe resume: flips a SUSPENDED deployment's lease back to
     'active' and re-acquires its GPU reservation so the node-agent `docker
     start`s the SAME container (no destroy-and-recreate). 409 if the deployment
     isn't suspended or its node lacks capacity to re-acquire the hold."""
@@ -829,6 +839,8 @@ def drain_miner(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
+    """Draining stops new placements only; the capacity audit does not
+    read it."""
     require_admin_api_key(authorization, x_api_key)
     try:
         return service.drain_miner(hotkey).model_dump(mode="json")
@@ -842,6 +854,8 @@ def undrain_miner(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
+    """Undraining lets the miner take new placements again; the capacity
+    audit does not read the drained flag either way."""
     require_admin_api_key(authorization, x_api_key)
     try:
         return service.undrain_miner(hotkey).model_dump(mode="json")
@@ -936,9 +950,8 @@ def platform_metrics(
 
 
 # What the public sees of the pool: whether each GPU class can be deployed
-# right now, as a state (domain.availability), never a count. Much of the
-# capacity is rented by direct contract, so a total ("14 of 16") would
-# undersell it, and the owner keeps free counts private too ("only 3 left").
+# right now, as a state (domain.availability), never a count: no free count
+# and no fleet size.
 _PUBLIC_POOL_FIELDS = ("gpu_model", "vram_gb_per_gpu", "rentable_now", "availability")
 
 
@@ -956,11 +969,13 @@ def gpu_pool(
     max_gpus_per_deployment, total_gpus, node_count and override details.
 
     If an admin set a `gpu_capacity_overrides` row for a GPU class, the
-    override REPLACES the measured counts in the admin view — sales uses this
-    to see contracted cluster size before miners are fully live. It never
-    changes the public `availability`: a state from numbers no machine backs
-    would put a Rent button on GPUs nobody can rent. Reads overrides via raw
-    SQL so the control-plane doesn't have to import gateway code.
+    override REPLACES the measured counts in the admin view (e.g. contracted
+    hardware not yet reporting). It never changes the public `availability`:
+    a state from numbers no machine backs would put a Rent button on GPUs
+    nobody can rent. Reads overrides via raw SQL so the control-plane doesn't have to import gateway code.
+
+    Overrides change only this view; the validator's capacity audit never
+    reads them (capacity_evidence reads node_inventory and contracts).
     """
     from collections import defaultdict
     from sqlalchemy import text
@@ -1015,8 +1030,9 @@ def gpu_pool(
                 key = (row.gpu_model or "unknown").lower()
                 b = buckets[key]
                 if not b["gpu_model"]:
-                    # No live nodes for this class yet — surface the
-                    # contracted hardware anyway so sales can pre-advertise.
+                    # No live nodes for this class yet: list it from the
+                    # override. Admins see the override's counts; the public
+                    # sees only its state.
                     b["gpu_model"] = row.gpu_model or "unknown"
                 b["total_gpus"] = int(row.total_gpus or 0)
                 b["available_gpus"] = int(row.available_gpus or 0)
@@ -1027,10 +1043,10 @@ def gpu_pool(
     except Exception:
         pass
 
-    # Company policy: the PUBLIC rental pool only advertises the GPU classes we
-    # actually rent out (4090 / 5090). Internal / test nodes — e.g. the 10x
-    # A4000 box used only for model-deploy testing — still register and accept
-    # internal deployments, but must never surface on the public rentals page.
+    # The PUBLIC rental pool lists only the GPU classes offered for rent
+    # (GREENCOMPUTE_PUBLIC_RENTAL_GPU_FAMILIES, default 4090,5090). Nodes of
+    # other classes (e.g. internal test machines) still register and accept
+    # internal deployments, but never show on the public rentals page.
     # Match by model-family substring so "rtx4090", "rtx 4090", "4090" all pass
     # while "a4000" (or any other class) is filtered out. Override per-env if the
     # offered hardware ever changes.
@@ -1048,12 +1064,10 @@ def gpu_pool(
         for b in buckets.values()
         if any(fam in (b["gpu_model"] or "").lower() for fam in families)
     ]
-    # An override can advertise contracted hardware with no live node (sales
-    # pre-advertising). That's fine for a human browsing the rentals page, but
-    # an agent reading "8 available" will try to rent and wait forever. Say
-    # plainly whether a node the scheduler would use exists (not merely a
-    # non-stale one: a drained or unhealthy miner can't take a rental either);
-    # `available_gpus` alone can't.
+    # An override can describe hardware with no live node, and its counts are
+    # shown to admins only. Say plainly whether a node the scheduler would use
+    # exists (not merely a non-stale one: a drained or unhealthy miner can't
+    # take a rental either); `available_gpus` alone can't.
     for b in public:
         b["rentable_now"] = b["schedulable_nodes"] > 0
         b["availability"] = availability_of(by_model.get(normalize_gpu_model(b["gpu_model"])))

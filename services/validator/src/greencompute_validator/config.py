@@ -42,6 +42,13 @@ class Settings(BaseModel):
     # nonce = a real proxy/cache) gets the full penalty.
     fraud_proxy_noise_floor: float = Field(default=0.02, ge=0.0, le=1.0)
     fraud_proxy_high_threshold: float = Field(default=0.20, ge=0.0, le=1.0)
+    # Miners join by application: an approved application adds its hotkey to the
+    # whitelist. With this on, only whitelisted hotkeys get scorecards, and in the
+    # capacity audit only machines reporting under a whitelisted hotkey count as
+    # operator evidence. Provider hotkeys come from the provider records. The
+    # hotkeys are public at GET /validator/v1/whitelisted-miners (labels and notes
+    # stay with staff); which hotkeys earned what is in each audit report
+    # (scorecards, capacity_audit.miners) and on chain.
     whitelist_enabled: bool = True
     # Miners sign with their hotkey. Shared-secret signing is for local
     # development and OFF unless this is set (see the control plane's setting
@@ -52,8 +59,8 @@ class Settings(BaseModel):
     flux_rebalance_interval_seconds: float = Field(default=30.0, ge=1.0)
     bittensor_enabled: bool = False
     # Network + netuid:
-    #   testnet = ("test",  netuid 16)    — current production deployment
-    #   mainnet = ("finney", netuid 110)  — target production
+    #   testnet = ("test",  netuid 16)
+    #   mainnet = ("finney", netuid 110)
     # Override both via GREENCOMPUTE_BITTENSOR_NETWORK + _NETUID env vars.
     bittensor_network: str = "test"
     bittensor_netuid: int = 16
@@ -69,12 +76,12 @@ class Settings(BaseModel):
     # audit only SAYS what the weights would be
     # (`capacity_audit.incentive.weights`, a dry run) and weights are set
     # from the scorecards exactly as before. Turning it on moves emission
-    # between miners: the subnet owner's decision. Every validator that
+    # between miners, so it is switched on deliberately. Every validator that
     # sets weights with greencompute-audit must run a version that reads
     # `incentive` first, or it stops setting weights.
     weights_from_capacity_audit: bool = False
     # How much a GPU on demand counts beside a GPU under contract in those
-    # weights. 1: the same. The owner's lever, published in every report.
+    # weights. 1: the same. Published in every report (`incentive.rules`).
     capacity_on_demand_factor: float = Field(default=1.0, ge=0.0)
     # --- Platform-managed provider wallets ---
     # KILL-SWITCH, default OFF. When false the validator never generates a

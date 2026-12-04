@@ -1,6 +1,6 @@
 """commercial_inquiries: add deployment_date column
 
-Sales asked for a target/potential deployment date on the lead form. Stored
+A target/potential deployment date on the lead form. Stored
 as a free-text 64-char string (not a real DATE column) so users can type
 "ASAP", "Q1 2026", or a real ISO date without us having to validate it
 server-side.

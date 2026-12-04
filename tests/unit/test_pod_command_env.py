@@ -42,8 +42,8 @@ def test_a_list_command_is_quoted_and_joined():
     ({"env": {"nvidia_visible_devices": "all"}}, "set by the platform"),
     ({"env": {"A": {"nested": 1}}}, "must be a string"),
     ({"env": {f"V{i}": "x" for i in range(65)}}, "at most 64"),
-    ({"command": "./mine.sh", "restart_policy": "sometimes"}, "never, on-failure, always"),
-    ({"command": "./mine.sh", "restart_policy": 1}, "never, on-failure, always"),
+    ({"command": "./train.sh", "restart_policy": "sometimes"}, "never, on-failure, always"),
+    ({"command": "./train.sh", "restart_policy": 1}, "never, on-failure, always"),
     ({"restart_policy": "always"}, "set that too"),
     ({"env": {"GC_RESTART_POLICY": "always"}}, "set by the platform"),
 ])
@@ -66,8 +66,8 @@ def test_env_values_never_leave_the_api():
 
 
 def test_restart_policy_is_kept_on_a_pod_with_a_command(svc):
-    wl = _pod(svc, command="./mine.sh", restart_policy="ON_FAILURE")
+    wl = _pod(svc, command="./train.sh", restart_policy="ON_FAILURE")
     assert wl.metadata["restart_policy"] == "on-failure"
-    assert _pod(svc, command="./mine.sh", restart_policy="always").metadata["restart_policy"] == "always"
+    assert _pod(svc, command="./train.sh", restart_policy="always").metadata["restart_policy"] == "always"
     # "never" is the default, so it needs no command.
     assert _pod(svc, restart_policy="never").metadata["restart_policy"] == "never"

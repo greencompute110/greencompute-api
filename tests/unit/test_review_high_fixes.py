@@ -1,4 +1,5 @@
-"""Regression tests for three 2026-06-10 review HIGH fixes.
+"""Regression tests for three fixes: partial user PATCH, eager stream
+routing, probe hashes persisted.
 
 1. PATCH /platform/users/{id} wiped the user's entire metadata on any
    partial update that omitted the field.

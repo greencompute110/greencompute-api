@@ -1,6 +1,6 @@
 """commercial + bare-metal inquiries: add optional discord + phone columns
 
-Sales asked to let prospects optionally attach a Discord handle or a phone
+Lets prospects optionally attach a Discord handle or a phone
 number for direct follow-up. Both are free-text (no server-side validation,
 mirroring deployment_date/budget) and default to empty, so the columns are
 additive and safe to backfill on existing rows.

@@ -1,4 +1,4 @@
-"""The review's probe (H1), made a test: the gateway (real service and
+"""The gateway (real service and
 HttpInferenceClient) in front of the REAL node agent app under uvicorn, in
 front of a stand-in vLLM whose /health stalls for 1.7 s (its event loop busy
 with a big prompt) while three requests arrive. That used to take the shared

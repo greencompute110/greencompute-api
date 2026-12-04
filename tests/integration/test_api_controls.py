@@ -1,5 +1,5 @@
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from greencompute_builder.application.services import BuilderService
 from greencompute_builder.infrastructure.repository import BuilderRepository
@@ -150,8 +150,9 @@ def test_gateway_admin_routes_expose_build_and_invocation_history(
     )
     gateway_service.control_plane.process_pending_events()
 
+    # Images are namespaced per owner (u-<user id>/...): ask for the one the build names.
     build_history = gateway_routes.image_history(
-        "greenference/echo:latest",
+        build["image"],
         authorization=f"Bearer {admin_secret}",
     )
     build_record = gateway_routes.get_build(
@@ -227,23 +228,25 @@ def test_gateway_debug_routes_expose_alias_and_host_routing(monkeypatch: pytest.
         WorkloadCreateRequest(
             name="route-model",
             workload_alias="route-alias",
-            ingress_host="route.greenference.local",
+            ingress_host="route-model.inference.green-compute.com",
             image="greenference/echo:latest",
             requirements={"gpu_count": 1},
         ),
+        Response(),
         authorization=f"Bearer {user_secret}",
+        idempotency_key=None,
     )
 
     route = gateway_routes.debug_route(
         "route-alias",
-        host="route.greenference.local",
+        host="route-model.inference.green-compute.com",
         authorization=f"Bearer {admin_secret}",
     )
     decisions = gateway_routes.debug_routing_decisions(authorization=f"Bearer {admin_secret}")
 
     assert route["workload_id"] == workload["workload_id"]
     assert route["workload_alias"] == "route-alias"
-    assert route["ingress_host"] == "route.greenference.local"
+    assert route["ingress_host"] == "route-model.inference.green-compute.com"
     assert route["routing"]["matched_by"] == "ingress_host"
     assert decisions == []
 

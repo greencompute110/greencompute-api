@@ -4,8 +4,6 @@ A single on-chain transfer must credit at most ONE invoice, even when an
 attacker has created many same-amount pending invoices to the same deposit
 address. The idempotency key is the per-transfer `deposit_ref`, enforced
 both by an in-transaction SELECT and a UNIQUE column constraint.
-
-See the security audit (2026-05-22) for the full vector list.
 """
 from datetime import UTC, datetime, timedelta
 

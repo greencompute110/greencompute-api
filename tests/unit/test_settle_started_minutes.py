@@ -1,9 +1,8 @@
-"""A rental pays for every started minute it was READY (owner decision,
+"""A rental pays for every started minute it was READY (since
 2026-11-17), settled when it leaves READY: stopped, failed, deleted, paused
 (balance, spend limit, idle) or moved. The minute meter keeps charging as it
 runs; the settlement charges only the rest, once. Before this, the seconds
-since the meter's last tick and the sub-cent remainder were never charged: a
-reviewer's 11 rentals, READY 3-137 s each, were charged 1¢ in all.
+since the meter's last tick and the sub-cent remainder were never charged.
 
 Rates here are $3.00/GPU-hour (5¢ a minute, exact), so minutes read as
 cents: 1 minute = 5¢."""
@@ -362,7 +361,7 @@ def test_one_bad_ended_spell_doesnt_hold_up_the_others(cp, monkeypatch):
     assert _row(cp, first)["metered_until"] is not None  # tried again next minute
 
 
-def test_the_reviewers_eleven_short_rentals(cp):
+def test_eleven_short_rentals_each_pay_their_started_minutes(cp):
     """11 rentals at $0.40/hr READY 3-137 s each (~380 s), the meter ticking
     every minute: charged 1¢ in all before (the 137 s one's second tick);
     now each pays its started minutes at 0.67¢, rounded up per rental."""

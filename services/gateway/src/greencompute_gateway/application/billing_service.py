@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 # Bonus rates keyed by the base currency (chain suffix stripped for lookup).
 # Stablecoins (USDT/USDC) and TAO are credited at par. Only the subnet token
 # (Alpha) gets a bonus — it's the rail we want to push demand toward; TAO is
-# accepted but no longer boosted (sales decision 2026-06).
+# accepted at par, with no bonus.
 BONUS_RATES: dict[str, float] = {
     "stripe": 0.00,
     "usdt": 0.00,
@@ -32,8 +32,8 @@ BONUS_RATES: dict[str, float] = {
     "tao": 0.00,
     "alpha": 0.10,
 }
-# Gamma spent at our service hotkey is credited $1 per gamma, like Lium (engy
-# adds 5%). Kept apart from BONUS_RATES, whose keys are what
+# Gamma spent at our service hotkey is credited $1 per gamma. Kept apart
+# from BONUS_RATES, whose keys are what
 # GET /platform/billing/bonus-rates lists as currencies to pay an invoice in:
 # gamma is never invoiced.
 GAMMA_BONUS_RATE = 0.00
@@ -270,7 +270,7 @@ class BillingService:
         racing the reconcile job credit exactly once. We only fire the ops
         notification on a FRESH credit so retries/races don't re-notify.
 
-        ``payment_intent_id`` (BILL-M1 Part B): the completed Stripe session
+        ``payment_intent_id``: the completed Stripe session
         carries its PaymentIntent id ("pi_..."), which we record on the session
         row so a later `charge.refunded` / `charge.dispute.created` webhook can
         map back to this top-up. It doesn't exist at session-create time, so the
@@ -387,7 +387,7 @@ class BillingService:
         reason: str,
     ) -> dict | None:
         """Reverse a Stripe top-up in response to a `charge.refunded` /
-        `charge.dispute.created` webhook. (BILL-M1 Part B)
+        `charge.dispute.created` webhook.
 
         Resolves the originating top-up via the session's recorded
         ``payment_intent_id`` (the refund/dispute event carries the
@@ -399,7 +399,7 @@ class BillingService:
         On a resolved match, books an idempotent debit via
         ``reverse_stripe_topup`` keyed on ``deposit_ref='stripe-refund:{event_id}'``
         so a re-delivered event reverses at most once. The balance MAY go
-        negative (admin claw-back semantics, BILL-M1-A).
+        negative (admin claw-back semantics).
         """
         pi = (payment_intent_id or "").strip()
         if not pi:

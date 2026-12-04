@@ -1,6 +1,6 @@
 """Catalog entries must round-trip their distributed topology through the DB.
 
-Regression for a gap found by end-to-end testing on the fleet (2026-07-30):
+Regression for a gap found by end-to-end testing:
 `ModelCatalogEntry.multi_node` existed on the protocol model and POST
 /validator/v1/catalog accepted it, but `upsert_catalog_entry` had no column to
 write it to — so the topology was silently DROPPED on save. GET returned
@@ -62,7 +62,7 @@ def test_updating_back_to_single_node_clears_the_topology():
     assert repo.get_catalog_entry("m").multi_node is None
 
 
-# --- rebuild deadlock (found on the fleet 2026-07-30) -------------------------
+# --- rebuild deadlock ---------------------------------------------------------
 
 
 def _flux_workload(repo, name="m"):
@@ -178,7 +178,7 @@ def test_extra_args_default_empty_and_can_be_cleared():
     assert repo.get_catalog_entry("plain").extra_engine_args == [], "must clear"
 
 
-# --- catalog-status must see distributed replicas (2026-08-03) ---------------
+# --- catalog-status must see distributed replicas ----------------------------
 
 
 def test_distributed_replica_counts_toward_running_replicas():
