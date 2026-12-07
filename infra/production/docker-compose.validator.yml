@@ -8,7 +8,7 @@ services:
     volumes:
       - validator-db:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U greencompute -d greencompute"]
       interval: 5s
@@ -48,11 +48,14 @@ services:
       GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:${POSTGRES_PASSWORD:-greencompute123}@postgres:5432/greencompute
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
       GREENCOMPUTE_ADMIN_API_KEY: ${ADMIN_API_KEY:-}
-      # Server-side provisioning secret (BILL-C1): the UI server presents this to
+      # Server-side provisioning secret: the UI server presents this to
       # mint per-user keys on /platform/register + /platform/api-keys. Gateway
       # fails CLOSED if unset, so it MUST be set in .env (PROVISION_SECRET) in
       # lockstep with the same value in the UI's env.
       GREENCOMPUTE_PROVISION_SECRET: ${PROVISION_SECRET:-}
+      # Our own servers' public ranges, refused as webhook targets
+      # (infrastructure/webhook_http.py). Set WEBHOOK_DENY_CIDRS in .env.
+      GREENCOMPUTE_WEBHOOK_DENY_CIDRS: ${WEBHOOK_DENY_CIDRS:-}
       GREENCOMPUTE_BUS_TRANSPORT: durable
       # Stripe
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
@@ -102,7 +105,7 @@ services:
       GREENCOMPUTE_ADMIN_API_KEY: ${ADMIN_API_KEY:-}
       GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
       GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "1.0"
-      GREENCOMPUTE_NETUID: "16"
+      GREENCOMPUTE_NETUID: ${BITTENSOR_NETUID:-16}
       # Include gateway/src so `meter_usage` can import BillingRepository —
       # rental metering is owned by the gateway's billing module but fired
       # from the control-plane worker loop.
@@ -153,7 +156,12 @@ services:
       GREENCOMPUTE_FLUX_INFERENCE_FLOOR_PCT: ${FLUX_INFERENCE_FLOOR_PCT:-20}
       GREENCOMPUTE_FLUX_RENTAL_FLOOR_PCT: ${FLUX_RENTAL_FLOOR_PCT:-10}
       GREENCOMPUTE_FLUX_REBALANCE_INTERVAL_SECONDS: ${FLUX_REBALANCE_INTERVAL_SECONDS:-60}
-      # Scoring
+      # Capacity audit + weights (services/validator config.py)
+      GREENCOMPUTE_CAPACITY_AUDIT_ENABLED: ${GREENCOMPUTE_CAPACITY_AUDIT_ENABLED:-true}
+      GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT: ${GREENCOMPUTE_WEIGHTS_FROM_CAPACITY_AUDIT:-false}
+      GREENCOMPUTE_CAPACITY_ON_DEMAND_FACTOR: ${GREENCOMPUTE_CAPACITY_ON_DEMAND_FACTOR:-1.0}
+      GREENCOMPUTE_NODE_INVENTORY_TIMEOUT_SECONDS: ${GREENCOMPUTE_NODE_INVENTORY_TIMEOUT_SECONDS:-900}
+      # Scorecard tunables (weights when capacity_audit.incentive.in_use is false)
       GREENCOMPUTE_SCORE_DELTA: ${SCORE_DELTA:-0.8}
       GREENCOMPUTE_RENTAL_REVENUE_BONUS_CAP: ${RENTAL_REVENUE_BONUS_CAP:-0.1}
       # Inference canary probes — without these, the canary loop is a no-op,
