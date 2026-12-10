@@ -104,6 +104,7 @@ def resolve_and_guard_host(host: str, port: int = 22) -> str:
             or addr.is_multicast
             or addr.is_reserved
             or addr.is_unspecified
+            or not addr.is_global
         ):
             raise HostNotAllowedError(
                 f"ssh_host {host} resolves to a disallowed address ({addr}) — "

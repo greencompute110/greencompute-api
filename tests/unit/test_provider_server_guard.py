@@ -9,7 +9,7 @@ from greencompute_protocol import ProviderServerCreateRequest
 
 
 def _req(**kw):
-    base = dict(hotkey="5CJAtg68nDKmm79YovSdMcJYDp7EE2PVNNN75mk737KWtBSj",
+    base = dict(hotkey="5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
                 ssh_host="203.0.113.10", ssh_password="pw")
     base.update(kw)
     return ProviderServerCreateRequest(**base)
@@ -59,3 +59,9 @@ def test_node_env_never_carries_the_gateway_secret(monkeypatch):
                          validator_url="http://v")
     assert "s" * 64 not in env
     assert "GREENCOMPUTE_INFERENCE_AUTH_SECRET=\n" in env
+
+
+@pytest.mark.parametrize("address", ["100.64.0.1", "::ffff:172.18.0.2", "::ffff:127.0.0.1", "2002:ac12:2::1"])
+def test_addresses_that_are_not_public_are_refused(address):
+    with pytest.raises(sp.HostNotAllowedError):
+        sp.resolve_and_guard_host(address, 22)

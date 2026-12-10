@@ -42,6 +42,8 @@ from greencompute_protocol import (
 from greencompute_control_plane.config import settings as control_plane_settings
 from greencompute_control_plane.domain.metering import is_catalog_workload
 from greencompute_gateway.application import account_deletion
+from greencompute_builder.application.services import UploadStorageFull
+from greencompute_gateway.application.build_requests import check_build_request
 from greencompute_gateway.application.services import (
     WEBSITE_ADMIN_KEY_NAME,
     GatewayDeploymentCreateRequest,
@@ -1058,7 +1060,13 @@ def build_image(
 ) -> dict:
     api_key = require_api_key(authorization, x_api_key)
     enforce_rate_limit("build_image", api_key.key_id, limit=30, window_seconds=60)
-    return service.start_build(payload, owner_user_id=api_key.user_id).model_dump(mode="json")
+    try:
+        check_build_request(payload)
+        return service.start_build(payload, owner_user_id=api_key.user_id).model_dump(mode="json")
+    except UploadStorageFull as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/platform/images/contexts")
@@ -1068,8 +1076,13 @@ def upload_build_context(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict:
     api_key = require_api_key(authorization, x_api_key)
-    enforce_rate_limit("upload_build_context", api_key.key_id, limit=30, window_seconds=60)
-    return service.upload_build_context(payload).model_dump(mode="json")
+    enforce_rate_limit("upload_build_context", api_key.key_id, limit=6, window_seconds=60)
+    try:
+        return service.upload_build_context(payload).model_dump(mode="json")
+    except UploadStorageFull as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/platform/images")

@@ -80,11 +80,11 @@ def test_gateway_routes_require_api_key_and_rate_limit(monkeypatch: pytest.Monke
     monkeypatch.setattr(gateway_security, "rate_limiter", FixedWindowRateLimiter())
 
     with pytest.raises(HTTPException) as missing:
-        gateway_routes.build_image(BuildRequest(image="greenference/echo:latest", context_uri="s3://ctx.zip"))
+        gateway_routes.build_image(BuildRequest(image="greenference/echo:latest", context_archive_b64="YXJjaGl2ZQ=="))
     assert missing.value.status_code == 401
 
     build = gateway_routes.build_image(
-        BuildRequest(image="greenference/echo:latest", context_uri="s3://ctx.zip"),
+        BuildRequest(image="greenference/echo:latest", context_archive_b64="YXJjaGl2ZQ=="),
         authorization=f"Bearer {user_secret}",
     )
     assert build["status"] == "accepted"
@@ -132,7 +132,7 @@ def test_gateway_admin_routes_expose_build_and_invocation_history(
     monkeypatch.setattr(gateway_security, "rate_limiter", FixedWindowRateLimiter())
 
     build = gateway_routes.build_image(
-        BuildRequest(image="greenference/echo:latest", context_uri="s3://ctx.zip"),
+        BuildRequest(image="greenference/echo:latest", context_archive_b64="YXJjaGl2ZQ=="),
         authorization=f"Bearer {user_secret}",
     )
     gateway_service.builder.process_pending_events()
@@ -186,7 +186,7 @@ def test_gateway_admin_routes_expose_build_and_invocation_history(
     assert len(build_history) == 1
     assert build_record["status"] == "published"
     assert build_record["artifact_digest"] is not None
-    assert build_context["normalized_context_uri"] == "s3://ctx.zip"
+    assert build_context["normalized_context_uri"].startswith("file://")
     assert build_context["staged_context_uri"] == (
         f"s3://greencompute-build-artifacts/contexts/{build['build_id']}/context.tar.gz"
     )
@@ -521,10 +521,9 @@ def test_gateway_debug_routes_expose_failed_builds_and_retry_controls(
     )
     monkeypatch.setattr(gateway_security, "rate_limiter", FixedWindowRateLimiter())
 
-    build = gateway_routes.build_image(
+    build = gateway_service.start_build(
         BuildRequest(image="greenference/retry:latest", context_uri="s3://greenference/fail-once-object-store/retry.zip"),
-        authorization=f"Bearer {user_secret}",
-    )
+    ).model_dump(mode="json")
     gateway_service.builder.process_pending_events()
     failed_builds = gateway_routes.debug_build_failures(authorization=f"Bearer {admin_secret}")
     cleaned = gateway_routes.cleanup_build(build["build_id"], authorization=f"Bearer {admin_secret}")
@@ -560,10 +559,9 @@ def test_gateway_build_cancellation_route(monkeypatch: pytest.MonkeyPatch) -> No
     )
     monkeypatch.setattr(gateway_security, "rate_limiter", FixedWindowRateLimiter())
 
-    build = gateway_routes.build_image(
+    build = gateway_service.start_build(
         BuildRequest(image="greenference/cancel:latest", context_uri="s3://greenference/builds/cancel.zip"),
-        authorization=f"Bearer {user_secret}",
-    )
+    ).model_dump(mode="json")
     cancelled = gateway_routes.cancel_build(build["build_id"], authorization=f"Bearer {admin_secret}")
     gateway_service.builder.process_pending_events()
     logs = gateway_routes.get_build_logs(build["build_id"], authorization=f"Bearer {admin_secret}")

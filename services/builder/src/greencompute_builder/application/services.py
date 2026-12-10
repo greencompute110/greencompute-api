@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -10,7 +12,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from greencompute_persistence import (
     SubjectBus,
@@ -42,6 +44,84 @@ from greencompute_builder.infrastructure.execution import (
     create_execution_adapters,
 )
 from greencompute_builder.infrastructure.repository import BuilderRepository
+
+
+UPLOAD_PREFIX = "greencompute-build-"
+MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+MAX_UPLOADS_TOTAL_BYTES = 1024 * 1024 * 1024
+UPLOAD_KEEP_SECONDS = 24 * 3600
+_UPLOAD_SUFFIX = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
+
+
+class UploadStorageFull(RuntimeError):
+    """No room for another uploaded build archive right now."""
+
+
+def upload_dir() -> Path:
+    """Where uploaded build archives are kept."""
+    return Path(tempfile.gettempdir()) / "greencompute-builder-contexts"
+
+
+def uploaded_context_path(context_uri: object) -> Path | None:
+    """The archive behind a context URI that upload_build_context returned,
+    or None for anything else: another scheme, another folder, a link, a
+    file that is not there."""
+    if not isinstance(context_uri, str):
+        return None
+    parsed = urlparse(context_uri)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+        return None
+    path = Path(unquote(parsed.path))
+    try:
+        if path.is_symlink():
+            return None
+        real = path.resolve()
+        if real.parent != upload_dir().resolve() or not real.name.startswith(UPLOAD_PREFIX):
+            return None
+        return real if real.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _public_host_name(host: str | None) -> bool:
+    """A domain name, by its spelling: not an address, not this machine, not a
+    bare internal service name."""
+    name = (host or "").lower().rstrip(".")
+    if not name or name == "localhost" or name.endswith((".localhost", ".local", ".internal", ".lan")):
+        return False
+    try:
+        ipaddress.ip_address(name.strip("[]"))
+        return False
+    except ValueError:
+        pass
+    labels = name.split(".")
+    if len(labels) < 2 or not all(labels):
+        return False
+    return not (labels[-1].isdigit() or labels[-1].startswith("0x"))
+
+
+def _make_room(folder: Path, needed: int) -> None:
+    """Keep the folder under MAX_UPLOADS_TOTAL_BYTES: drop archives older than
+    UPLOAD_KEEP_SECONDS, oldest first, and refuse when that is not enough."""
+    files = []
+    for entry in folder.iterdir():
+        try:
+            stat = entry.stat()
+        except OSError:
+            continue
+        files.append((stat.st_mtime, stat.st_size, entry))
+    total = sum(size for _, size, _ in files)
+    cutoff = time.time() - UPLOAD_KEEP_SECONDS
+    for mtime, size, entry in sorted(files, key=lambda item: item[0]):
+        if total + needed <= MAX_UPLOADS_TOTAL_BYTES or mtime > cutoff:
+            break
+        try:
+            entry.unlink()
+            total -= size
+        except OSError:
+            continue
+    if total + needed > MAX_UPLOADS_TOTAL_BYTES:
+        raise UploadStorageFull("upload storage is full; try again later")
 
 
 class BuilderService:
@@ -964,12 +1044,14 @@ class BuilderService:
     @staticmethod
     def _validate_context_uri(context_uri: str) -> None:
         parsed = urlparse(context_uri)
-        if parsed.scheme not in {"s3", "minio", "file", "http", "https"}:
+        if parsed.scheme not in {"s3", "minio", "file", "https"}:
             raise ValueError(f"unsupported build context scheme: {parsed.scheme or 'missing'}")
         if parsed.scheme != "file" and not parsed.netloc:
             raise ValueError("build context uri missing object store or host component")
-        if not parsed.path and parsed.scheme == "file":
-            raise ValueError("build context uri missing object path")
+        if parsed.scheme == "file" and uploaded_context_path(context_uri) is None:
+            raise ValueError("build context file is not an uploaded archive")
+        if parsed.scheme == "https" and not _public_host_name(parsed.hostname):
+            raise ValueError("build context host is not a public domain name")
         if parsed.scheme in {"s3", "minio"} and not (parsed.netloc or parsed.path.lstrip("/")):
             raise ValueError("build context uri missing object path")
 
@@ -999,12 +1081,22 @@ class BuilderService:
 
     @staticmethod
     def _write_context_archive(context_archive_b64: str, archive_name: str) -> tuple[str, int]:
-        suffix = Path(archive_name).suffix or ".zip"
-        context_dir = Path(tempfile.gettempdir()) / "greencompute-builder-contexts"
+        suffix = Path(archive_name).suffix
+        if not _UPLOAD_SUFFIX.match(suffix):
+            suffix = ".zip"
+        if len(context_archive_b64) > MAX_UPLOAD_BYTES * 4 // 3 + 4:
+            raise ValueError(f"build archive must be at most {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB")
+        try:
+            payload = base64.b64decode(context_archive_b64.encode(), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("context_archive_b64 is not valid base64") from exc
+        if not payload:
+            raise ValueError("build archive is empty")
+        context_dir = upload_dir()
         context_dir.mkdir(parents=True, exist_ok=True)
-        payload = base64.b64decode(context_archive_b64.encode())
+        _make_room(context_dir, len(payload))
         with tempfile.NamedTemporaryFile(
-            prefix="greencompute-build-",
+            prefix=UPLOAD_PREFIX,
             suffix=suffix,
             dir=context_dir,
             delete=False,

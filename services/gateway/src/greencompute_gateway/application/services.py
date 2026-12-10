@@ -65,6 +65,7 @@ from greencompute_protocol import (
     WorkloadSpec,
     WorkloadUpdateRequest,
 )
+from greencompute_gateway.application.image_reference import check_image_reference
 from greencompute_gateway.domain.inference_requests import (
     MAX_N,
     check_chat_request,
@@ -1074,6 +1075,7 @@ class GatewayService:
 
     def create_workload(self, request: WorkloadCreateRequest, owner_user_id: str | None = None) -> WorkloadSpec:
         workload = WorkloadSpec(**request.model_dump(), owner_user_id=owner_user_id)
+        workload.image = check_image_reference(workload.image)
         if workload.kind == WorkloadKind.POD:
             workload.metadata = normalize_pod_start(dict(workload.metadata or {}))
         self._check_workload_secrets(workload)
