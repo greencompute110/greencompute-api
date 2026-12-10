@@ -117,6 +117,18 @@ def resolve_and_guard_host(host: str, port: int = 22) -> str:
     return host
 
 
+def resolve_guarded_ip(host: str, port: int = 22) -> str:
+    """Resolve `host`, vet every address as resolve_and_guard_host does, and
+    return one vetted IP. Connect to that IP, never to the name again: a
+    second lookup may answer differently (DNS rebinding)."""
+    resolve_and_guard_host(host, port)
+    infos = socket.getaddrinfo(host.strip(), port, proto=socket.IPPROTO_TCP)
+    ips = [info[4][0] for info in infos]
+    for ip in ips:
+        resolve_and_guard_host(ip, port)
+    return ips[0]
+
+
 def _host_allowlist() -> list:
     """Optional operator allowlist of CIDRs (comma-separated) that onboarding
     targets must fall within. Empty/unset = no extra restriction beyond the
@@ -267,7 +279,7 @@ class _SSH:
         # not only at the API edge. A host that passed the sync pre-queue check
         # could re-resolve to an internal IP by the time the background task
         # runs; this closes that window.
-        resolve_and_guard_host(inp.ssh_host, inp.ssh_port)
+        self._ip = resolve_guarded_ip(inp.ssh_host, inp.ssh_port)
         self.client = paramiko.SSHClient()
         # Load any previously-captured host keys so a CHANGED key on
         # re-provision is rejected (BadHostKeyException) instead of silently
@@ -288,6 +300,8 @@ class _SSH:
             auth_timeout=20,
             look_for_keys=False,
             allow_agent=False,
+            # The socket goes to the vetted IP; hostname is kept for host keys.
+            sock=socket.create_connection((self._ip, inp.ssh_port), timeout=20),
         )
         if inp.ssh_private_key.strip():
             from io import StringIO
@@ -544,11 +558,11 @@ def _render_env(**kw) -> str:
     hotkey = _env_safe(kw["hotkey"], field="hotkey")
     payout = _env_safe(kw["payout"], field="payout_address")
     auth_secret = _env_safe(kw["auth_secret"], field="auth_secret")
-    # Shared gateway↔node :8007 secret — propagate the gateway's own value so a
-    # newly-onboarded node enforces X-Agent-Auth from the start. Empty if unset.
-    inference_auth_secret = _env_safe(
-        os.environ.get("GREENCOMPUTE_INFERENCE_AUTH_SECRET", ""), field="inference_auth_secret"
-    )
+    # The gateway's node secret is never written to a box from here: anyone
+    # who can log in to that box could read it. Staff set it afterwards
+    # (ops/rotate-node-secret.sh); until then the node's control routes stay
+    # closed.
+    inference_auth_secret = ""
     api_base_url = _env_safe(kw["api_base_url"], field="api_base_url")
     node_id = _env_safe(kw["node_id"], field="node_id")
     gpu_model = _env_safe(kw["gpu_model"], field="gpu_model")

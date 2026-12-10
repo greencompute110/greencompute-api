@@ -1700,11 +1700,11 @@ class GatewayService:
         _no_ctrl(request.label, "label")
         _no_ctrl(request.hf_token, "hf_token")
         _no_ctrl(request.ssh_user, "ssh_user")
-        # Gate: the hotkey must be whitelisted (admins bypass for testing).
-        if not admin and not self._hotkey_whitelisted(hotkey):
+        # Staff only: naming a whitelisted hotkey proves nothing about who
+        # holds it, and this makes the gateway open SSH connections.
+        if not admin:
             raise PermissionError(
-                f"hotkey {hotkey[:10]}… is not whitelisted — submit a provider "
-                f"application and get approved before onboarding servers"
+                "adding a server is done by our team: submit a provider application"
             )
         if not request.ssh_password.strip() and not request.ssh_private_key.strip():
             raise ValueError("provide an SSH password or private key")
