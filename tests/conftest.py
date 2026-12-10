@@ -50,6 +50,19 @@ def _fresh_key_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_account_gates():
+    """Suspended accounts and new-account counts are remembered per process;
+    each test has its own database and starts with none."""
+    from greencompute_gateway.application import account_suspension, signup_limits
+
+    account_suspension.forget()
+    signup_limits.reset()
+    yield
+    account_suspension.forget()
+    signup_limits.reset()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_unmatched_alerts():
     """The gateway remembers, per process, which unmatched payments it already
     alerted on; tests reuse deposit refs, so each starts with none."""

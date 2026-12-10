@@ -143,3 +143,62 @@ def _post(url: str, secret: str, data: bytes) -> int | None:
         # The body carries the user's address, so log the error kind only.
         log.info("payment email post failed: %s", type(exc).__name__)
         return None
+
+
+def email_user_now(session_factory, user_id: str, kind: str, fields: dict) -> tuple[bool, str | None]:
+    """Email `user_id` about `kind` through the website and wait for its
+    answer: (sent, why not). For a sender that has to know, such as one that
+    stops when the mail service's quota is used up. A try the website never
+    answered is repeated under the same event id, so nothing is sent twice.
+    Never raises."""
+    try:
+        secret = (os.environ.get("GREENCOMPUTE_PROVISION_SECRET") or "").strip()
+        if not secret or not _enabled():
+            return False, "email is off"
+        recipient = _recipient(session_factory, user_id)
+        if recipient is None:
+            return False, "no email address"
+        url = (os.environ.get("WEBSITE_NOTIFY_URL") or "").strip() or DEFAULT_NOTIFY_URL
+        data = json.dumps({"type": kind, "event_id": f"{kind}:{uuid4().hex}", **fields,
+                           "to": recipient[0], "name": recipient[1]}).encode()
+        why: str | None = "website unreachable"
+        for attempt in (1, 2):
+            status, answer = _ask(url, secret, data)
+            if status is not None and status < 500:
+                if status >= 300:
+                    return False, f"website HTTP {status}"
+                if answer.get("sent") or answer.get("duplicate"):
+                    return True, None
+                reason = answer.get("reason") or (
+                    f"HTTP {answer['provider_status']}" if answer.get("provider_status") else None)
+                return False, str(reason)[:80] if reason else "not sent"
+            why = f"website HTTP {status}" if status else "website unreachable"
+            if attempt == 1:
+                time.sleep(_RETRY_DELAY_SECONDS)
+        return False, why
+    except Exception as exc:  # noqa: BLE001
+        log.warning("email (%s) not sent: %s", kind, type(exc).__name__)
+        return False, "not sent"
+
+
+def _ask(url: str, secret: str, data: bytes) -> tuple[int | None, dict]:
+    """POST to the website: (HTTP status, its JSON answer); (None, {}) when
+    it can't be reached."""
+    req = urllib.request.Request(
+        url, data=data, method="POST",
+        headers={"Content-Type": "application/json", "X-Provision-Secret": secret,
+                 "User-Agent": "GreenCompute-Gateway/1.0 (account emails)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
+            raw = resp.read()
+            try:
+                answer = json.loads(raw or b"{}")
+            except ValueError:
+                answer = {}
+            return resp.status, answer if isinstance(answer, dict) else {}
+    except urllib.error.HTTPError as exc:
+        return exc.code, {}
+    except Exception as exc:  # noqa: BLE001
+        log.info("account email post failed: %s", type(exc).__name__)
+        return None, {}

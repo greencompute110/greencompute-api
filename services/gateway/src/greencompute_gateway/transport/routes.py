@@ -502,7 +502,7 @@ def wallet_auth_verify(
             sf, nonce=payload.nonce, signature=payload.signature, key_name=payload.key_name,
             scopes=payload.scopes, max_active_rentals=payload.max_active_rentals,
             daily_spend_limit_usd=payload.daily_spend_limit_usd, keep_existing_keys=payload.keep_existing_keys,
-            expires_at=payload.requested_expiry(),
+            expires_at=payload.requested_expiry(), client_ip=_audit_client_ip(),
         )
     except wallet_auth.WalletAuthError as exc:
         raise _wallet_auth_error(exc) from exc
@@ -558,13 +558,15 @@ def wallet_auth_website_session(
     payload: dict,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    x_client_ip: str | None = Header(default=None, alias="X-Client-IP"),
 ) -> dict:
     """For the website's "Connect wallet" sign-in (provision secret only):
     the same checks as verify, the account back, and a key for this website
     session alone (`api_key`, tagged "<chain>:<address>#web": it ends when
     the wallet is unlinked, its sign-in turned off or its keys revoked, and
     an agent signing in again with the wallet doesn't touch it). Body:
-    {"nonce", "signature"}."""
+    {"nonce", "signature"}. X-Client-IP: the visitor's address, for the
+    limit on new accounts."""
     from greencompute_gateway.application import wallet_auth
 
     require_provision_or_admin(authorization, x_api_key)
@@ -574,6 +576,7 @@ def wallet_auth_website_session(
         result = wallet_auth.verify_for_website(
             service.repository.session_factory,
             nonce=str(payload.get("nonce") or ""), signature=str(payload.get("signature") or ""),
+            client_ip=x_client_ip,
         )
     except wallet_auth.WalletAuthError as exc:
         raise _wallet_auth_error(exc) from exc
@@ -859,7 +862,60 @@ def list_users(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> list[dict]:
     require_api_key(authorization, x_api_key, admin_required=True)
-    return [u.model_dump(mode="json") for u in service.list_users()]
+    from greencompute_gateway.application import account_suspension
+
+    suspended = account_suspension.suspensions(service.repository.session_factory)
+    none = {"suspended_at": None, "suspended_reason": None, "suspended_emailed_at": None}
+    return [{**u.model_dump(mode="json"), **suspended.get(u.user_id, none)} for u in service.list_users()]
+
+
+@router.post("/platform/admin/users/{user_id}/suspend", include_in_schema=False)
+def suspend_account(
+    user_id: str,
+    payload: dict | None = None,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """Staff: close an account's access to the API until it is lifted
+    (application/account_suspension.py). Body, all optional: {"reason": for
+    staff, "notify": true to email the account that it was suspended}. The
+    email goes out once per suspension: asking again sends it only if it
+    hasn't gone yet (`emailed`, with `email_error` saying why not).
+    `running_deployments` says how many of its rentals still hold a machine:
+    suspending does not stop them."""
+    require_api_key(authorization, x_api_key, admin_required=True)
+    from greencompute_gateway.application import account_suspension
+
+    body = payload or {}
+    sf = service.repository.session_factory
+    out = account_suspension.suspend(sf, user_id, str(body.get("reason") or "") or None)
+    if out is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    out["emailed"], out["email_error"] = False, None
+    if body.get("notify") is True and out["has_email"] and not out["emailed_at"]:
+        from greencompute_gateway.infrastructure import notify_website
+
+        sent, why = notify_website.email_user_now(sf, user_id, "account_suspended", {})
+        if sent:
+            out["emailed_at"] = account_suspension.mark_emailed(sf, user_id)
+        out["emailed"], out["email_error"] = sent, why
+    return out
+
+
+@router.post("/platform/admin/users/{user_id}/unsuspend", include_in_schema=False)
+def unsuspend_account(
+    user_id: str,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """Staff: lift an account's suspension."""
+    require_api_key(authorization, x_api_key, admin_required=True)
+    from greencompute_gateway.application import account_suspension
+
+    out = account_suspension.unsuspend(service.repository.session_factory, user_id)
+    if out is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    return out
 
 
 @router.get("/platform/users/{user_id}")
@@ -2648,7 +2704,7 @@ def _terminal_still_allowed(ticket, deployment_id: str) -> tuple[int, str, str] 
     """While a terminal is open: its key, the account and the rental, as at
     the start. None to carry on (also when the database can't be asked: the
     check at the start was made, and a blip shouldn't cut everyone off)."""
-    from greencompute_gateway.application import sanctions, terminal
+    from greencompute_gateway.application import account_suspension, sanctions, terminal
     from greencompute_gateway.transport import security
 
     try:
@@ -2656,6 +2712,8 @@ def _terminal_still_allowed(ticket, deployment_id: str) -> tuple[int, str, str] 
             return 4403, "forbidden", "the API key this terminal was opened with was deleted"
         if sanctions.account_blocked(service.repository.session_factory, ticket.user_id):
             return 4403, "wallet_blocked", sanctions.BLOCKED_MESSAGE
+        if account_suspension.is_suspended(service.repository.session_factory, ticket.user_id):
+            return 4403, "account_suspended", account_suspension.MESSAGE
         deployment = service.get_deployment(deployment_id, user_id=ticket.user_id, admin=False)
     except Exception:  # noqa: BLE001
         log.warning("terminal: couldn't re-check %s; keeping it open", deployment_id, exc_info=True)
@@ -2692,6 +2750,10 @@ def _terminal_admission(ticket_value: str, deployment_id: str, presented_secret:
         from greencompute_gateway.application.sanctions import BLOCKED_MESSAGE
 
         return ticket, None, (4403, "wallet_blocked", BLOCKED_MESSAGE)
+    from greencompute_gateway.application import account_suspension
+
+    if account_suspension.is_suspended(service.repository.session_factory, ticket.user_id):
+        return ticket, None, (4403, "account_suspended", account_suspension.MESSAGE)
     deployment = service.get_deployment(deployment_id, user_id=ticket.user_id, admin=False)
     if deployment is None or deployment.owner_user_id != ticket.user_id:
         return ticket, None, (4404, "not_found", "deployment not found")

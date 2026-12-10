@@ -52,6 +52,11 @@ class UserORM(Base):
     # running at once. NULL: no limit.
     daily_spend_limit_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     max_active_rentals: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Set by staff: the account's keys and wallets are refused until it is
+    # cleared (gateway application/account_suspension.py).
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    suspended_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AdminAccountORM(Base):

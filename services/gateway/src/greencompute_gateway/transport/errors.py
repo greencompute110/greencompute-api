@@ -37,7 +37,7 @@ SUPPORT = "support@green-compute.com"
 #: Codes whose request may succeed if sent again later, unchanged.
 RETRYABLE = frozenset({
     "no_capacity", "rate_limited", "idempotency_in_progress", "model_not_ready", "model_unavailable", "unavailable",
-    "server_error", "terminal_limit", "account_busy",
+    "server_error", "terminal_limit", "account_busy", "signup_limit",
 })
 
 #: Every code, its usual status, and what it means: the table in the docs.
@@ -67,6 +67,7 @@ CODES: dict[str, tuple[int, str]] = {
                                           "stop one or raise the limit."),
     "new_account_limit": (403, "A wallet account's first 7 days: at most 2 rentals at once and $50 of spend per 24 hours."),
     "wallet_blocked": (403, "This wallet can't be used with Green Compute; contact support@green-compute.com."),
+    "account_suspended": (403, "The account is suspended; contact support@green-compute.com."),
     "approval_required": (403, "This change needs a signature from a wallet that already signs in to the account; `detail.sign_with` lists them."),
     "wallet_sign_in_off": (403, "This wallet is linked to an account to pay in, not to sign in; sign in another way and turn wallet sign-in on under Billing > Verified wallets."),
     "signature_invalid": (401, "The wallet signature doesn't match the sign-in message; request a new challenge and sign it unchanged."),
@@ -100,6 +101,8 @@ CODES: dict[str, tuple[int, str]] = {
     "rate_limited": (429, "Too many requests (or, on /v1, as many requests in progress to shared models as the "
                           "account may have at once); wait `retry_after_seconds`."),
     "too_many_invoices": (429, "Too many unpaid crypto invoices are open."),
+    "signup_limit": (429, "Too many new accounts were opened recently; try again after `retry_after_seconds`. "
+                          "Signing in to an existing account is not affected."),
     "auth_throttled": (429, "Too many failed API-key checks from this address; fix the key, then wait."),
     "terminal_limit": (429, "Too many terminals are open: at most 3 per account at once, and a few per machine; "
                             "close one first."),

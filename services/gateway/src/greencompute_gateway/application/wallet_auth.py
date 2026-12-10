@@ -49,7 +49,7 @@ from greencompute_persistence.orm import (
     VerifiedWalletORM,
     WalletAuthChallengeORM,
 )
-from greencompute_gateway.application import sanctions
+from greencompute_gateway.application import account_suspension, sanctions, signup_limits
 from greencompute_gateway.domain import wallet_auth as msg
 from greencompute_gateway.infrastructure.wallet_signatures import (
     CHAINS,
@@ -343,8 +343,10 @@ def _blocked(session_factory, chain: str, address: str, source: str, user_id: st
     return WalletAuthError(403, "wallet_blocked", sanctions.BLOCKED_MESSAGE)
 
 
-def _account_for(session_factory, chain: str, address: str) -> tuple[str, bool]:
-    """(user_id, created) for a wallet that just proved itself, screened."""
+def _account_for(session_factory, chain: str, address: str, *, client_ip: str | None = None) -> tuple[str, bool]:
+    """(user_id, created) for a wallet that just proved itself, screened.
+    `client_ip`: whose sign-up this is, for the limit on new accounts
+    (application/signup_limits.py)."""
     owner = wallet_owner(session_factory, chain, address)
     try:
         hit = sanctions.screen(session_factory, chain, address, new_account=owner is None)
@@ -366,7 +368,18 @@ def _account_for(session_factory, chain: str, address: str) -> tuple[str, bool]:
                 "This wallet is linked to an account to pay in, not to sign in. Sign in with that account's "
                 "email or Google, then turn on \"Sign in with this wallet\" under Billing > Verified wallets.",
             )
+        if account_suspension.is_suspended(session_factory, owner):
+            raise WalletAuthError(403, "account_suspended", account_suspension.MESSAGE)
         return owner, False
+    try:
+        signup_limits.check_new_account(client_ip)
+    except signup_limits.SignupLimited as exc:
+        raise WalletAuthError(
+            429, "signup_limit",
+            "Too many new accounts were opened recently, so we can't open another one right now. "
+            "Request a new challenge and try again later. Existing accounts can still sign in.",
+            retry_after_seconds=exc.retry_after_seconds,
+        ) from exc
     created = _create_account(session_factory, chain, address)
     if created is None:
         owner = wallet_owner(session_factory, chain, address)
@@ -484,10 +497,12 @@ def verify(
     daily_spend_limit_usd: float | None = None,
     keep_existing_keys: bool = False,
     expires_at: datetime | None = None,
+    client_ip: str | None = None,
 ) -> dict:
     """Step 3 for an agent: a signed challenge in, an API key out (or, for
     a revoke_keys challenge, the keys revoked). `expires_at`: when the key
-    stops working (None: never)."""
+    stops working (None: never). `client_ip`: the caller's address, for the
+    limit on new accounts."""
     from greencompute_gateway.domain.scopes import normalize_scopes
 
     try:
@@ -511,7 +526,7 @@ def verify(
         revoked = revoke_wallet_keys(session_factory, owner, chain, address) if owner else []
         return {"api_key": None, "user_id": owner, "wallet": wallet, "revoked_key_ids": revoked}
 
-    user_id, created = _account_for(session_factory, chain, address)
+    user_id, created = _account_for(session_factory, chain, address, client_ip=client_ip)
     user = _user_or_conflict(session_factory, user_id)
     secret, key, revoked = _issue_key(
         session_factory, user_id, wallet_tag(chain, address), name=name, scopes=scopes,
@@ -541,7 +556,7 @@ def website_session_ok(session_factory, *, user_id: str, chain: str, address: st
         address_n = normalize_address_strict(chain_n, address) if chain_n else ""
     except Exception:  # noqa: BLE001 - an address we can't read is no session
         return False
-    if not address_n:
+    if not address_n or account_suspension.is_suspended(session_factory, user_id):
         return False
     with session_scope(session_factory) as session:
         row = session.scalar(select(VerifiedWalletORM).where(
@@ -556,7 +571,7 @@ def website_session_ok(session_factory, *, user_id: str, chain: str, address: st
     return ok
 
 
-def verify_for_website(session_factory, *, nonce: str, signature: str) -> dict:
+def verify_for_website(session_factory, *, nonce: str, signature: str, client_ip: str | None = None) -> dict:
     """Step 3 for the website's sign-in: the same checks, the account id
     back, and a key for this website session alone (tagged
     "<chain>:<address>#web"). Never the account's own website key: that one
@@ -567,7 +582,7 @@ def verify_for_website(session_factory, *, nonce: str, signature: str) -> dict:
         raise _approval_not_sign_in() if challenge.action in msg.SUBJECT_ACTIONS else WalletAuthError(
             400, "invalid_request", "This message is for revoking keys, not signing in.")
     _check_signature(challenge, signature)
-    user_id, created = _account_for(session_factory, challenge.chain, challenge.address)
+    user_id, created = _account_for(session_factory, challenge.chain, challenge.address, client_ip=client_ip)
     user = _user_or_conflict(session_factory, user_id)
     with session_scope(session_factory) as session:
         is_admin = session.get(AdminAccountORM, user_id) is not None

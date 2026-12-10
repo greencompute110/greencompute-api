@@ -311,6 +311,23 @@ def _refuse_expired_key(api_key) -> None:
     )
 
 
+def _refuse_suspended(api_key) -> None:
+    """403 account_suspended for a key of an account staff suspended
+    (application/account_suspension.py). Admin keys are never refused this
+    way. Not an auth failure for the per-IP throttle: the key is real."""
+    user_id = getattr(api_key, "user_id", None)
+    if not user_id or getattr(api_key, "admin", False):
+        return
+    from greencompute_gateway.application import account_suspension
+
+    if not account_suspension.is_suspended(credential_store.session_factory, user_id):
+        return
+    from greencompute_gateway.transport.errors import coded
+
+    metrics.increment("auth.failure.account_suspended")
+    raise coded(status.HTTP_403_FORBIDDEN, "account_suspended", account_suspension.MESSAGE)
+
+
 def require_api_key(
     authorization: str | None,
     x_api_key: str | None,
@@ -323,6 +340,7 @@ def require_api_key(
         # A hotkey-signed request (btauth/1): it acts as the hotkey's account,
         # whatever Authorization header came with it, and never as an admin.
         api_key = _signed_request_key(signed, client_ip)
+        _refuse_suspended(api_key)
         _apply_key_rate_limit(api_key)
         if admin_required:
             metrics.increment("auth.failure.admin_required")
@@ -357,6 +375,7 @@ def require_api_key(
             headers=_AUTH_HEADERS,
         )
     _refuse_expired_key(api_key)
+    _refuse_suspended(api_key)
     _apply_key_rate_limit(api_key)
     if admin_required and not api_key.admin:
         metrics.increment("auth.failure.admin_required")
