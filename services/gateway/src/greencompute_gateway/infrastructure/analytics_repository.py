@@ -341,6 +341,9 @@ class AnalyticsRepository:
                 )
                 .join(WorkloadORM, WorkloadORM.workload_id == DeploymentORM.workload_id, isouter=True)
                 .where(DeploymentORM.state == "ready")
+                # Customers' deployments only: the catalog's own model
+                # replicas have no owner and nobody pays for them.
+                .where(DeploymentORM.owner_user_id.is_not(None))
             ).all()
 
             count = 0
