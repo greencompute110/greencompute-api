@@ -10,6 +10,7 @@ from urllib import request
 from urllib.error import HTTPError, URLError
 
 from greencompute_protocol import ChatCompletionRequest, ChatCompletionResponse, DeploymentRecord
+from greencompute_gateway.infrastructure import node_calls
 
 
 class InferenceUpstreamError(RuntimeError):
@@ -236,28 +237,20 @@ class HttpInferenceClient:
         # An explicitly-configured timeout still wins, so operators keep the final say.
         return max(override, self.upstream_timeout_seconds) if override else self.upstream_timeout_seconds
 
-    def _base_headers(self, request_id: str | None) -> dict[str, str]:
+    def _base_headers(self, request_id: str | None, method: str, url: str, body: bytes | None) -> dict[str, str]:
         h: dict[str, str] = {"content-type": "application/json"}
         if request_id is not None:
             h["x-request-id"] = request_id
-        if self.miner_auth_secret:
-            # X-Agent-Auth is what node-agent's `validate_optional_auth`
-            # actually reads. X-Gateway-Auth is kept for backwards-compat
-            # in case any operator's reverse proxy filters on it.
-            h["X-Agent-Auth"] = self.miner_auth_secret
-            h["X-Gateway-Auth"] = self.miner_auth_secret
+        h.update(node_calls.auth_headers(method, url, body, legacy_secret=self.miner_auth_secret))
         return h
 
     def check_deployment_health(self, deployment: DeploymentRecord) -> bool:
         if not deployment.endpoint:
             return False
-        headers: dict[str, str] = {}
-        if self.miner_auth_secret:
-            headers["X-Agent-Auth"] = self.miner_auth_secret
-            headers["X-Gateway-Auth"] = self.miner_auth_secret
+        url = f"{deployment.endpoint.rstrip('/')}/healthz"
         upstream = request.Request(
-            url=f"{deployment.endpoint.rstrip('/')}/healthz",
-            headers=headers,
+            url=url,
+            headers=node_calls.auth_headers("GET", url, legacy_secret=self.miner_auth_secret),
             method="GET",
         )
         try:
@@ -277,10 +270,12 @@ class HttpInferenceClient:
         if not deployment.endpoint:
             raise InferenceUpstreamError(f"deployment endpoint missing: {deployment.deployment_id}")
 
+        url = f"{deployment.endpoint.rstrip('/')}/v1/chat/completions"
+        body = payload.model_dump_json().encode()
         upstream = request.Request(
-            url=f"{deployment.endpoint.rstrip('/')}/v1/chat/completions",
-            data=payload.model_dump_json().encode(),
-            headers=self._base_headers(request_id),
+            url=url,
+            data=body,
+            headers=self._base_headers(request_id, "POST", url, body),
             method="POST",
         )
         try:
@@ -320,10 +315,12 @@ class HttpInferenceClient:
             "stream": True,
             "stream_options": existing_opts,
         })
+        url = f"{deployment.endpoint.rstrip('/')}/v1/chat/completions"
+        body = streamed.model_dump_json().encode()
         upstream = request.Request(
-            url=f"{deployment.endpoint.rstrip('/')}/v1/chat/completions",
-            data=streamed.model_dump_json().encode(),
-            headers=self._base_headers(request_id),
+            url=url,
+            data=body,
+            headers=self._base_headers(request_id, "POST", url, body),
             method="POST",
         )
         try:

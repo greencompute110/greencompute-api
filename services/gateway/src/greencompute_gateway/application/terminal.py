@@ -39,6 +39,7 @@ from urllib.parse import quote, urlencode
 from greencompute_persistence import session_scope
 from greencompute_persistence.orm import APIKeyORM, KeyValueStateORM
 from sqlalchemy import delete, select
+from greencompute_gateway.infrastructure import node_calls
 
 log = logging.getLogger(__name__)
 
@@ -313,7 +314,8 @@ async def open_node_link(url: str, secret: str | None) -> NodeLink:
         from websockets.exceptions import InvalidStatus, WebSocketException
     except ImportError as exc:  # pragma: no cover - a gateway without the dependency
         raise NodeUnavailableError("the gateway lacks the websockets package") from exc
-    headers = {"X-Agent-Auth": secret} if secret else {}
+    http_url = "http" + url[2:] if url.startswith(("ws://", "wss://")) else url
+    headers = node_calls.auth_headers("GET", http_url, legacy_secret=secret)
     try:
         conn = await connect(
             url, additional_headers=headers, open_timeout=NODE_OPEN_TIMEOUT, max_size=MAX_MESSAGE_BYTES,

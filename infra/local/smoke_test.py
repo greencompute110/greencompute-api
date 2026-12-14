@@ -496,18 +496,11 @@ def _assert_metrics(headers: dict[str, str], deployment_id: str, *, require_cont
     gateway_metrics = _request_json("GET", f"{GATEWAY_URL}/platform/v1/metrics", headers=headers)
     control_plane_metrics = _request_json("GET", f"{CONTROL_PLANE_URL}/platform/v1/metrics", headers=headers)
     validator_metrics = _request_json("GET", f"{VALIDATOR_URL}/validator/v1/metrics", headers=headers)
-    gateway_prometheus = _request_text("GET", f"{GATEWAY_URL}/_metrics")
-    control_plane_prometheus = _request_text("GET", f"{CONTROL_PLANE_URL}/_metrics")
-    validator_prometheus = _request_text("GET", f"{VALIDATOR_URL}/_metrics")
-    if gateway_metrics.get("invoke.success", 0) < 1 and "greencompute_invoke_success" not in gateway_prometheus:
+    if gateway_metrics.get("invoke.success", 0) < 1:
         raise RuntimeError("gateway invoke.success metric did not increment")
-    if (
-        require_control_plane_counters
-        and control_plane_metrics.get("deployment.scheduled", 0) < 1
-        and "greencompute_deployment_scheduled" not in control_plane_prometheus
-    ):
+    if require_control_plane_counters and control_plane_metrics.get("deployment.scheduled", 0) < 1:
         raise RuntimeError("control-plane deployment.scheduled metric did not increment")
-    if validator_metrics.get("weights.published", 0) < 1 and "greencompute_weights_published" not in validator_prometheus:
+    if validator_metrics.get("weights.published", 0) < 1:
         raise RuntimeError("validator weights.published metric did not increment")
     deployment_events = _request_json(
         "GET",

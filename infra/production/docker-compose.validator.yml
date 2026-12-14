@@ -56,6 +56,10 @@ services:
       # Our own servers' public ranges, refused as webhook targets
       # (infrastructure/webhook_http.py). Set WEBHOOK_DENY_CIDRS in .env.
       GREENCOMPUTE_WEBHOOK_DENY_CIDRS: ${WEBHOOK_DENY_CIDRS:-}
+      # Signs the gateway's calls to machines (infrastructure/node_calls.py):
+      # a base64 32-byte key in NODE_CALL_SIGNING_KEY. Machines are given only
+      # the public half.
+      GREENCOMPUTE_NODE_CALL_SIGNING_KEY: ${NODE_CALL_SIGNING_KEY:-}
       GREENCOMPUTE_BUS_TRANSPORT: durable
       # Stripe
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}

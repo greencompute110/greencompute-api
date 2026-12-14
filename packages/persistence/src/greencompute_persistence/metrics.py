@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hmac
+import os
 from collections import defaultdict
 from threading import Lock
 
@@ -40,6 +42,23 @@ class MetricsStore:
 
 
 _stores: dict[str, MetricsStore] = {}
+
+
+def metrics_access(authorization: str | None, x_api_key: str | None) -> bool:
+    """Whether a caller may read /_metrics: it presented the metrics token
+    (GREENCOMPUTE_METRICS_TOKEN, for a scraper) or the staff key. With
+    neither configured, nobody may."""
+    presented = (x_api_key or "").strip()
+    if not presented and authorization:
+        scheme, _, value = authorization.partition(" ")
+        presented = value.strip() if scheme.lower() == "bearer" else ""
+    if not presented:
+        return False
+    accepted = [
+        (os.environ.get(name) or "").strip()
+        for name in ("GREENCOMPUTE_METRICS_TOKEN", "GREENCOMPUTE_ADMIN_API_KEY", "ADMIN_API_KEY")
+    ]
+    return any(key and hmac.compare_digest(presented.encode(), key.encode()) for key in accepted)
 
 
 def get_metrics_store(service_name: str) -> MetricsStore:

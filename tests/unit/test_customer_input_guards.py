@@ -26,7 +26,10 @@ def uploads(tmp_path, monkeypatch):
     "ubuntu:24.04",
     "pytorch/pytorch:2.7.0-cuda12.8-cudnn9-runtime",
     "ghcr.io/org/name:tag",
-    "registry.example.com:5000/team/app:1.2",
+    "docker.io/library/ubuntu:24.04",
+    "nvcr.io/nvidia/cuda:12.8.1-runtime-ubuntu22.04",
+    "us-docker.pkg.dev/project/repo/app:1",
+    "eu.gcr.io/project/app",
     "alpine@sha256:" + "a" * 64,
     "qwen2.5-7b-instruct",
 ])
@@ -40,6 +43,9 @@ def test_public_image_names_pass(image):
     "localhost/x", "localhost:5000/x", "postgres:5432/x", "control-plane:8001/x", "[::1]:5000/x",
     "127.1/x", "0x7f.0.0.1/x", "2130706433:80/x", "registry.internal/x", "registry.local:5000/x",
     "MyOrg/image", "a//b", "../x", "", "   ", "x" * 600, None, 7,
+    "registry.example.com/team/app:1.2", "registry.example.com:5000/team/app", "ghcr.io:8443/org/name",
+    "ghcr.io.example.com/org/name", "notghcr.io/org/name", "evilgcr.io/x", "pkg.dev/x/y", "gcr.io.internal/x",
+    "make-8.8.8.8-rebind-172.18.0.3-rr.1u.ms/x",
 ])
 def test_hostile_image_names_are_refused(image):
     with pytest.raises(ImageReferenceError):
@@ -159,3 +165,13 @@ def test_worker_accepts_staged_and_uploaded_sources(uploads):
     uri, _ = BuilderService._write_context_archive(ARCHIVE, "context.zip")
     for good in (uri, "s3://bucket/builds/app.zip", "https://example.com/context.zip"):
         BuilderService._validate_context_uri(good)
+
+
+def test_staff_can_add_a_registry(monkeypatch):
+    with pytest.raises(ImageReferenceError):
+        check_image_reference("registry.example.com/team/app:1")
+    monkeypatch.setenv("GREENCOMPUTE_IMAGE_REGISTRIES", "registry.example.com, *.images.example.org")
+    assert check_image_reference("registry.example.com/team/app:1")
+    assert check_image_reference("eu.images.example.org/app")
+    with pytest.raises(ImageReferenceError):
+        check_image_reference("images.example.org/app")

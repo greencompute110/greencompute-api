@@ -3,7 +3,8 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, status
+from greencompute_persistence.metrics import metrics_access
 from fastapi.responses import PlainTextResponse
 from starlette.middleware.cors import CORSMiddleware
 
@@ -290,7 +291,12 @@ def readiness() -> dict[str, str]:
 
 
 @app.get("/_metrics", include_in_schema=False)
-def prometheus_metrics() -> PlainTextResponse:
+def prometheus_metrics(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> PlainTextResponse:
+    if not metrics_access(authorization, x_api_key):
+        raise HTTPException(status_code=404, detail="Not Found")
     return PlainTextResponse(
         render_prometheus_text(settings.service_name, gateway_metrics),
         media_type="text/plain; version=0.0.4",

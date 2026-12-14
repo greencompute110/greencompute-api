@@ -46,6 +46,8 @@ import socket
 import time
 from dataclasses import dataclass
 
+from greencompute_gateway.infrastructure import node_calls
+
 log = logging.getLogger(__name__)
 
 
@@ -559,11 +561,11 @@ def _render_env(**kw) -> str:
     hotkey = _env_safe(kw["hotkey"], field="hotkey")
     payout = _env_safe(kw["payout"], field="payout_address")
     auth_secret = _env_safe(kw["auth_secret"], field="auth_secret")
-    # The gateway's node secret is never written to a box from here: anyone
-    # who can log in to that box could read it. Staff set it afterwards
-    # (ops/rotate-node-secret.sh); until then the node's control routes stay
-    # closed.
+    # Nothing secret of the gateway's is written to a box: anyone who can log
+    # in there could read it. The box gets the gateway's public key, which
+    # only lets it check that a call was signed for it.
     inference_auth_secret = ""
+    gateway_public_key = _env_safe(node_calls.public_key() or "", field="gateway_public_key")
     api_base_url = _env_safe(kw["api_base_url"], field="api_base_url")
     node_id = _env_safe(kw["node_id"], field="node_id")
     gpu_model = _env_safe(kw["gpu_model"], field="gpu_model")
@@ -578,6 +580,7 @@ GREENCOMPUTE_MINER_HOTKEY={hotkey}
 GREENCOMPUTE_MINER_PAYOUT_ADDRESS={payout}
 GREENCOMPUTE_MINER_AUTH_SECRET={auth_secret}
 GREENCOMPUTE_INFERENCE_AUTH_SECRET={inference_auth_secret}
+GREENCOMPUTE_GATEWAY_PUBLIC_KEY={gateway_public_key}
 GREENCOMPUTE_MINER_API_BASE_URL={api_base_url}
 GREENCOMPUTE_MINER_NODE_ID={node_id}
 

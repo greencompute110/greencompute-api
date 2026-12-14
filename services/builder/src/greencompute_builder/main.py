@@ -1,7 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, status
+from greencompute_persistence.metrics import metrics_access
 from fastapi.responses import PlainTextResponse
 
 from greencompute_builder.application.services import service
@@ -115,8 +116,13 @@ def readiness() -> dict[str, str | bool | float | None]:
     return payload
 
 
-@app.get("/_metrics")
-def prometheus_metrics() -> PlainTextResponse:
+@app.get("/_metrics", include_in_schema=False)
+def prometheus_metrics(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> PlainTextResponse:
+    if not metrics_access(authorization, x_api_key):
+        raise HTTPException(status_code=404, detail="Not Found")
     metrics.set_gauge(
         "workers.builder.running",
         1.0 if bool(_worker_state["running"]) else 0.0,

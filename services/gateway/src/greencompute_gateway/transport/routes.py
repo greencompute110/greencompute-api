@@ -76,6 +76,7 @@ from greencompute_gateway.transport.security import (
     require_api_key,
     require_provision_or_admin,
 )
+from greencompute_gateway.infrastructure import node_calls
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -2471,12 +2472,13 @@ def _node_request(deployment, path: str, *, timeout: float, max_bytes: int,
     if not miner_base:
         return "unreachable", None, None
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib_request.Request(f"{miner_base}{path}", data=data, method="POST" if data is not None else "GET")
+    method = "POST" if data is not None else "GET"
+    url = f"{miner_base.rstrip('/')}{path}"
+    req = urllib_request.Request(url, data=data, method=method)
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    agent_secret = os.environ.get("GREENCOMPUTE_INFERENCE_AUTH_SECRET")
-    if agent_secret:
-        req.add_header("X-Agent-Auth", agent_secret)
+    for name, value in node_calls.auth_headers(method, url, data).items():
+        req.add_header(name, value)
     try:
         with urllib_request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             raw = resp.read(max_bytes + 1)
