@@ -1,226 +1,165 @@
-# Local Stack
+# Local test stack
 
-This stack brings up the GreenCompute V1 control plane and two bootstrap miners:
+The Green Compute API on one machine, for development and testing: gateway,
+control plane, validator, builder and one node agent, with Postgres, Redis,
+NATS and an image registry. It has no GPUs and takes no payments; see
+[What is not real](#what-is-not-real).
 
-- Postgres
-- Redis
-- NATS JetStream
-- MinIO
-- OCI registry
-- Alembic migration job
-- Gateway
-- Control plane
-- Builder
-- Validator
-- Primary miner agent
-- Failover miner agent
+## Start
 
-The `miner-agent`, `miner-agent-b` and `compute-agent` services point at retired
-repos and do not start; the node agent (greencompute-node) runs as `node-agent`.
-The --check-failover and --check-miner-runtime smoke checks depend on the
-retired services.
-
-## Bring Up
-
-Run the stack:
+Put the three repositories side by side:
 
 ```bash
-docker compose -f greencompute-api/infra/local/docker-compose.yml up -d
+git clone https://github.com/greencompute110/greencompute.git        # protocol
+git clone https://github.com/greencompute110/greencompute-api.git    # this repo
+git clone https://github.com/greencompute110/greencompute-node.git   # node agent
 ```
 
-The migration job runs first and the service containers only start after `alembic upgrade head` succeeds.
-
-## Runtime Defaults
-
-The local stack uses Postgres as the default development path through:
-
-`GREENCOMPUTE_DATABASE_URL=postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute`
-
-Runtime dependency URLs are injected for Redis, NATS, MinIO, and the local OCI registry. The `builder` container also runs with `GREENCOMPUTE_BUILD_EXECUTION_MODE=live`, so build workers stage context metadata and logs into MinIO and push OCI manifests to the local registry instead of using the simulated publish path. The `builder`, `control-plane`, and both miner containers run with background workers enabled. The miner containers bootstrap two default nodes and continuously reconcile assigned leases, so both the inference happy path and the reassignment path can complete without manual reconcile calls.
-
-Host-exposed dependency ports are configurable so the stack can coexist with other local services. Defaults:
-
-- Gateway: `28000`
-- Control plane: `28001`
-- Validator: `28002`
-- Builder: `28003`
-- Miner agent: `28004`
-- Failover miner agent: `28005`
-- Postgres: `15432`
-- Redis: `16379`
-- NATS client: `14222`
-- NATS monitor: `18222`
-- MinIO API: `19000`
-- MinIO console: `19001`
-- Registry: `15000`
-
-Override them with:
+You need Docker with Compose, and internet access: the containers install
+their Python packages each time they are created. From the folder that holds
+the three clones:
 
 ```bash
-GREENCOMPUTE_LOCAL_GATEWAY_PORT=38000 \
-GREENCOMPUTE_LOCAL_CONTROL_PLANE_PORT=38001 \
-GREENCOMPUTE_LOCAL_POSTGRES_PORT=25432 \
-GREENCOMPUTE_LOCAL_REDIS_PORT=26379 \
-docker compose -f greencompute-api/infra/local/docker-compose.yml up -d
+docker compose -f greencompute-api/infra/local/docker-compose.yml up -d --wait
 ```
 
-## Health Checks
-
-Every service exposes:
-
-- `/healthz` for liveness
-- `/readyz` for readiness
-
-For `builder`, `control-plane`, and `miner-agent`, `/readyz` also includes worker state so you can confirm the background loop has started and recorded at least one iteration.
-
-Service ports:
-
-- `28000` gateway
-- `28001` control-plane
-- `28002` validator
-- `28003` builder
-- `28004` miner-agent
-- `28005` miner-agent-b
-
-## Smoke Test
-
-After the stack is healthy, run:
+It returns when everything is healthy (about half a minute once the images
+are there). `migrate` and `call-keys` run once and exit with code 0; all other
+services stay up:
 
 ```bash
-python greencompute-api/infra/local/smoke_test.py
+docker compose -f greencompute-api/infra/local/docker-compose.yml ps -a
 ```
 
-The smoke test waits for service readiness, verifies that `builder`, `control-plane`, and `validator` are running with `bus_transport=nats`, and also requires `builder` to report `build_execution_mode=live`. It then registers a user and admin API key, publishes a validator capability for the bootstrap miner, and validates:
+## Ports
 
-- build publish plus `/platform/builds/{id}` and `/platform/images/{image}/history`
-- workload creation with alias and ingress host
-- deployment scheduling and ready-state routing
-- host-based inference routing plus routing decision debug output
-- invocation persistence and recent invocation export
-- usage aggregation
-- server, node, and placement debug views
-- validator probe scoring and weight snapshot publication
+All ports listen on `127.0.0.1` only. To move one, set its variable before
+`up`; to listen on another address, set `GREENCOMPUTE_LOCAL_BIND_ADDRESS`.
 
-To validate failover behavior against the running compose stack:
+| Port | Service | Variable |
+| --- | --- | --- |
+| 28000 | gateway (the public API; `/docs` lists its routes) | `GREENCOMPUTE_LOCAL_GATEWAY_PORT` |
+| 28001 | control plane | `GREENCOMPUTE_LOCAL_CONTROL_PLANE_PORT` |
+| 28002 | validator | `GREENCOMPUTE_LOCAL_VALIDATOR_PORT` |
+| 28003 | builder | `GREENCOMPUTE_LOCAL_BUILDER_PORT` |
+| 28007 | node agent | `GREENCOMPUTE_LOCAL_NODE_AGENT_PORT` |
+| 15432 | Postgres (`greencompute` / `greencompute`) | `GREENCOMPUTE_LOCAL_POSTGRES_PORT` |
+| 16379 | Redis | `GREENCOMPUTE_LOCAL_REDIS_PORT` |
+| 14222 | NATS client | `GREENCOMPUTE_LOCAL_NATS_PORT` |
+| 18222 | NATS monitor | `GREENCOMPUTE_LOCAL_NATS_MONITOR_PORT` |
+| 15000 | image registry | `GREENCOMPUTE_LOCAL_REGISTRY_PORT` |
+
+Every service answers `/healthz` and `/readyz`.
+
+## Keys
+
+The staff key is `local-staff-key`. Send it as `X-API-Key` or
+`Authorization: Bearer`. To use another value, set `GREENCOMPUTE_ADMIN_API_KEY`
+before `up`.
+
+That key, the database password and the node agent's
+`greencompute-node-local-secret` exist for this stack only. Never use them
+anywhere else.
+
+- The gateway and the validator accept the staff key on their staff routes.
+- `/_metrics` on every service answers 404 without it and 200 with it.
+- The control plane's staff routes accept only staff keys stored in the
+  database. Make one through the gateway:
+
+  ```bash
+  curl -s -X POST http://127.0.0.1:28000/platform/api-keys \
+    -H 'X-API-Key: local-staff-key' -H 'Content-Type: application/json' \
+    -d '{"name":"local-staff","admin":true}'
+  ```
+
+### A normal account
+
+`POST /platform/register` creates an account and `POST /platform/api-keys`
+gives it a key. Both take the staff key here; a key made this way is not a
+staff key.
 
 ```bash
-python greencompute-api/infra/local/smoke_test.py --check-failover
+GW=http://127.0.0.1:28000
+
+curl -s -X POST $GW/platform/register \
+  -H 'X-API-Key: local-staff-key' -H 'Content-Type: application/json' \
+  -d '{"username":"tester","email":"tester@example.com"}'
+# {"user_id":"<user_id>", ...}
+
+curl -s -X POST $GW/platform/api-keys \
+  -H 'X-API-Key: local-staff-key' -H 'Content-Type: application/json' \
+  -d '{"name":"tester","user_id":"<user_id>"}'
+# {"secret":"gk_...","admin":false, ...}
 ```
 
-Failover mode marks the primary miner unhealthy through its public agent API, waits for `/platform/v1/debug/reassignments` to record the event, waits for the deployment to become ready again on the failover miner, and then verifies that the next routed inference request returns from the failover hotkey.
+Use the `secret` as `Authorization: Bearer gk_...`. Staff routes refuse it
+with 403.
 
-To validate restart and recovery behavior against the running compose stack:
+An account can also be made with no staff key at all, by signing in with a
+wallet: `POST /platform/auth/wallet/challenge`, sign the message, then
+`POST /platform/auth/wallet/verify`. A throwaway key pair is enough.
+
+To give an account credit:
 
 ```bash
-python greencompute-api/infra/local/smoke_test.py --check-recovery
+curl -s -X POST $GW/platform/billing/admin/credit \
+  -H 'X-API-Key: local-staff-key' -H 'Content-Type: application/json' \
+  -d '{"user_id":"<user_id>","amount_usd":20}'
 ```
 
-By default, recovery mode restarts `control-plane`, `builder`, and `miner-agent`, waits for them to become ready again, then verifies the same deployment is still routable and usage continues to aggregate. You can override the restart set with:
+## Calls from the gateway to the node agent
+
+The gateway signs every call it makes to a node agent with a pass: good for
+one request (method, path, query and body), one machine and one minute, and
+accepted once. The node agent holds only the public key and has no shared
+secret, so a call to its API without a valid pass gets 401 (only `/healthz`,
+`/livez` and `/readyz` stay open).
+
+`call-keys` makes the key pair the first time the stack starts and keeps it
+in two Docker volumes: the signing key is mounted into the gateway, the
+public key into the node agent. No key is in this repository.
+
+To make a pass by hand, run this in the gateway container:
 
 ```bash
-GREENCOMPUTE_STACK_RESTART_SERVICES=control-plane,validator python greencompute-api/infra/local/smoke_test.py --check-recovery
+docker compose -f greencompute-api/infra/local/docker-compose.yml exec -T gateway sh -c \
+  'export GREENCOMPUTE_NODE_CALL_SIGNING_KEY=$(cat /run/call-keys/signing-key); python -' <<'PY'
+import urllib.request
+from greencompute_gateway.infrastructure.node_calls import call_pass
+
+url = "http://node-agent:8007/agent/v1/gpu-status"
+request = urllib.request.Request(url, headers={"X-Agent-Auth": call_pass("GET", url)})
+print(urllib.request.urlopen(request).status)  # 200
+PY
 ```
 
-To validate operational surfaces exposed by the stack:
+## What is not real
+
+- **GPUs.** The node agent reports two GPUs that do not exist.
+- **Pods and VMs.** The node agent runs with stub backends. A pod rental
+  reaches `ready` in a few seconds, but no container is started: its SSH
+  address is not reachable, and its logs and command output are empty.
+- **Models.** A model deployment is scheduled and then fails its health
+  check; no model runtime is installed.
+- **Chain.** The validator connects to no chain, and the gateway's watchers
+  for on-chain payments are off.
+- **Payments.** Card top-ups answer 503. Crypto payments are not watched. Use
+  the staff credit call above.
+- **Builds.** There is no object store and no build executor. A build is
+  accepted, its archive is checked, and it then stays at `staging`; nothing
+  is built or pushed.
+- **Email and alerts.** None are sent; alerts go to the gateway's log.
+
+Wallet screening is real: at start the gateway downloads the public sanctions
+lists, and it asks a public on-chain sanctions oracle about each EVM wallet
+that signs in.
+
+## Stop and wipe
 
 ```bash
-python greencompute-api/infra/local/smoke_test.py --check-ops
+# pause; the next `up -d --wait` carries on with the same data and keys
+docker compose -f greencompute-api/infra/local/docker-compose.yml stop
+
+# remove everything: containers, database, keys
+docker compose -f greencompute-api/infra/local/docker-compose.yml down -v
 ```
-
-Ops mode verifies Prometheus-style `/_metrics` output from the API-side services and checks `/platform/v1/debug/workers` plus `/platform/v1/debug/event-deliveries` on the control plane.
-
-To validate miner runtime ownership against the running compose stack:
-
-```bash
-python greencompute-api/infra/local/smoke_test.py --check-miner-runtime
-```
-
-Miner-runtime mode verifies:
-
-- miner runtime records exist for the routed deployment
-- staged artifact paths are created on the miner
-- process-backed runtimes expose a local runtime URL and process id when the environment allows local socket binds
-- runtime summaries expose mode and backend breakdowns
-- runtime summary and runtime detail endpoints reflect the ready backend
-- miner deployment health reflects backend health
-- both one-shot and streamed inference go through a ready runtime
-
-To validate failure-mode handling against the running compose stack:
-
-```bash
-python greencompute-api/infra/local/smoke_test.py --check-failures
-```
-
-Failure mode validation covers:
-
-- transient builder failure followed by cleanup and retry
-- build attempts and failed-build operator visibility
-- deployment retry exhaustion when no compatible capacity exists
-- lease history and miner-drift debug visibility
-- consolidated operator status output
-
-To validate operator actions against the running compose stack:
-
-```bash
-python greencompute-api/infra/local/smoke_test.py --check-operator-actions
-```
-
-Operator-action validation covers:
-
-- build cancellation plus persisted build logs
-- miner drain visibility through placement exclusions
-- manual deployment requeue
-- manual deployment failure
-- miner undrain recovery
-
-## Local Runbook
-
-When debugging a local stack issue, the highest-signal checks are:
-
-- `GET /readyz` on `gateway`, `control-plane`, `builder`, `validator`, and both miners
-- `GET /agent/v1/runtimes`, `/runtimes/summary`, `/runtimes/failed`, and `/runtimes/{deployment_id}` on each miner
-- `GET /platform/v1/debug/workers` on `control-plane`
-- `GET /platform/v1/debug/event-deliveries` on `control-plane`
-- `GET /platform/v1/debug/routing-decisions` on `gateway`
-- `GET /platform/v1/debug/build-failures` on `gateway`
-- `GET /platform/builds/{id}/jobs`, `/jobs/latest`, `/jobs/latest/timeline`, `/logs`, `/logs/stream`, and `/attempts/{attempt}` on `gateway`
-  `jobs/latest` now includes `last_completed_stage` and `stage_state` for recovery inspection.
-- `POST /platform/builds/{id}/jobs/latest/cancel` and `/restart` on `gateway`
-- `GET /platform/builds/recovery/status` and `POST /platform/builds/recovery` on `gateway`
-- `GET /platform/v1/debug/invocation-failures` on `gateway`
-- `GET /platform/v1/debug/servers`, `/nodes`, and `/placements` on `control-plane`
-- `GET /platform/v1/debug/lease-history`, `/deployment-retries`, `/miner-drift`, `/placement-exclusions`, `/deployment-failures`, and `/status` on `control-plane`
-- `POST /platform/v1/debug/deployments/{id}/requeue` and `/fail` on `control-plane`
-- `POST /platform/v1/debug/miners/{hotkey}/drain` and `/undrain` on `control-plane`
-- `GET /platform/v1/invocations/exports/recent` on `gateway`
-- `GET /_metrics` on each API-side service
-
-## Config Matrix
-
-Use these runtime profiles as the working defaults:
-
-- Local: the compose stack in `infra/local` with Postgres, NATS, MinIO, registry, and two bootstrap miners
-- Single-node staging: one API stack with one miner, live builder execution, and admin/operator endpoints enabled behind a private network
-- Multi-miner staging: one API stack with at least two miners so reassignment, drain policy, and placement exclusions can be exercised before production
-
-The compose stack expects these runtime secrets and defaults:
-
-- Postgres: `greencompute` / `greencompute`
-- MinIO: `greencompute` / `greencompute`
-- Registry: local unauthenticated `registry:5000`
-- Miner auth secrets (local-only values for this compose stack; never use them elsewhere):
-  - `greencompute-miner-local-secret`
-  - `greencompute-miner-failover-secret`
-
-## Recovery Expectations
-
-The stack validator is expected to prove these cases cleanly:
-
-- pending workflow events survive service restarts because they are stored in Postgres
-- builder restarts requeue stale job deliveries and republish in-flight build stages
-- deployments remain queryable after `gateway` or `control-plane` restarts
-- usage aggregation continues after a worker restart
-- the bootstrap miners reconnect and resume reconcile loops on restart
-- miner runtime recovery counters surface in `/readyz` and `/agent/v1/runtimes/summary`
-- process-backed miner runtimes either resume with the same local runtime metadata or rebuild deterministically after restart
-- a deployment can be reassigned from the primary miner to the failover miner through the control-plane worker loop

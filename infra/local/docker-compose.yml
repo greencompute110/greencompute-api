@@ -1,3 +1,7 @@
+# Local test stack: the API services and one node agent with stub backends.
+# Every credential in this file is for this stack only; never use one elsewhere.
+name: greencompute-local
+
 services:
   postgres:
     image: postgres:16
@@ -6,7 +10,7 @@ services:
       POSTGRES_USER: greencompute
       POSTGRES_PASSWORD: greencompute
     ports:
-      - "${GREENCOMPUTE_LOCAL_POSTGRES_PORT:-15432}:5432"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_POSTGRES_PORT:-15432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U greencompute -d greencompute"]
       interval: 5s
@@ -15,26 +19,17 @@ services:
   redis:
     image: redis:7
     ports:
-      - "${GREENCOMPUTE_LOCAL_REDIS_PORT:-16379}:6379"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_REDIS_PORT:-16379}:6379"
   nats:
     image: nats:2.10
     command: ["-js", "-m", "8222"]
     ports:
-      - "${GREENCOMPUTE_LOCAL_NATS_PORT:-14222}:4222"
-      - "${GREENCOMPUTE_LOCAL_NATS_MONITOR_PORT:-18222}:8222"
-  minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: greencompute
-      MINIO_ROOT_PASSWORD: greencompute
-    ports:
-      - "${GREENCOMPUTE_LOCAL_MINIO_PORT:-19000}:9000"
-      - "${GREENCOMPUTE_LOCAL_MINIO_CONSOLE_PORT:-19001}:9001"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_NATS_PORT:-14222}:4222"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_NATS_MONITOR_PORT:-18222}:8222"
   registry:
     image: registry:2
     ports:
-      - "${GREENCOMPUTE_LOCAL_REGISTRY_PORT:-15000}:5000"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_REGISTRY_PORT:-15000}:5000"
   migrate:
     image: python:3.12-slim
     working_dir: /workspace/greencompute-api
@@ -45,46 +40,80 @@ services:
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
       GREENCOMPUTE_REDIS_URL: redis://redis:6379/0
       GREENCOMPUTE_NATS_URL: nats://nats:4222
-      GREENCOMPUTE_OBJECT_STORE_ENDPOINT: http://minio:9000
-      GREENCOMPUTE_OBJECT_STORE_ACCESS_KEY: greencompute
-      GREENCOMPUTE_OBJECT_STORE_SECRET_KEY: greencompute
       GREENCOMPUTE_REGISTRY_URL: http://registry:5000
-      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/gateway/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/validator/src:/workspace/greencompute-api/services/builder/src:/workspace/greencompute-miner/services/miner-agent/src
+      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/gateway/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/validator/src:/workspace/greencompute-api/services/builder/src
     depends_on:
       postgres:
         condition: service_healthy
     command: >
       sh -lc "pip install alembic nats-py psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
       alembic -c /workspace/greencompute-api/alembic.ini upgrade head"
+  # Runs once: makes the key pair the gateway signs its calls to node agents
+  # with, unless the volumes already hold one. The two halves go to separate
+  # volumes so the node agent is given the public key only.
+  call-keys:
+    image: python:3.12-slim
+    volumes:
+      - gateway-signing-key:/keys/signing
+      - gateway-public-key:/keys/public
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -s /keys/signing/signing-key ] && [ -s /keys/public/public-key ]; then
+          echo "call keys already present"
+          exit 0
+        fi
+        pip install -q pynacl
+        umask 077
+        python -c "
+        import base64
+        from nacl.signing import SigningKey
+        key = SigningKey.generate()
+        open('/keys/signing/signing-key', 'w').write(base64.b64encode(bytes(key)).decode())
+        open('/keys/public/public-key', 'w').write(base64.b64encode(bytes(key.verify_key)).decode())
+        "
+        chmod 644 /keys/public/public-key
+        echo "call keys created"
   gateway:
     image: python:3.12-slim
     working_dir: /workspace/greencompute-api
     volumes:
       - ../../../:/workspace
+      - gateway-signing-key:/run/call-keys:ro
+      # Build archives are uploaded to the gateway and read by the builder.
+      - build-contexts:/tmp/greencompute-builder-contexts
     environment:
+      GREENCOMPUTE_ADMIN_API_KEY: ${GREENCOMPUTE_ADMIN_API_KEY:-local-staff-key}
+      # No chain and no payments here: the watchers that read public chains
+      # and the check of public TLS certificates stay off.
+      GREENCOMPUTE_DEPOSIT_WATCHER_ENABLED: "false"
+      GREENCOMPUTE_GAMMA_WATCHER_ENABLED: "false"
+      GREENCOMPUTE_TLS_WATCH_ENABLED: "false"
       GREENCOMPUTE_CORS_ALLOW_ORIGINS: ${GREENCOMPUTE_CORS_ALLOW_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
       GREENCOMPUTE_REDIS_URL: redis://redis:6379/0
       GREENCOMPUTE_NATS_URL: nats://nats:4222
-      GREENCOMPUTE_OBJECT_STORE_ENDPOINT: http://minio:9000
-      GREENCOMPUTE_OBJECT_STORE_ACCESS_KEY: greencompute
-      GREENCOMPUTE_OBJECT_STORE_SECRET_KEY: greencompute
       GREENCOMPUTE_REGISTRY_URL: http://registry:5000
       GREENCOMPUTE_BUS_TRANSPORT: durable
-      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/gateway/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/validator/src:/workspace/greencompute-api/services/builder/src:/workspace/greencompute-miner/services/miner-agent/src
+      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/gateway/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/validator/src:/workspace/greencompute-api/services/builder/src
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      call-keys:
         condition: service_completed_successfully
       control-plane:
         condition: service_started
       builder:
         condition: service_started
+    # The signing key is read from its volume at start; it is in no file here.
     command: >
-      sh -lc "pip install psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
+      sh -lc "pip install psycopg[binary] sqlalchemy fastapi uvicorn pydantic stripe websockets substrate-interface paramiko pynacl &&
+      export GREENCOMPUTE_NODE_CALL_SIGNING_KEY=$$(cat /run/call-keys/signing-key) &&
       uvicorn greencompute_gateway.main:app --host 0.0.0.0 --port 8000"
     ports:
-      - "${GREENCOMPUTE_LOCAL_GATEWAY_PORT:-28000}:8000"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_GATEWAY_PORT:-28000}:8000"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz')\""]
       interval: 5s
@@ -96,8 +125,9 @@ services:
     volumes:
       - ../../../:/workspace
     environment:
-      # Local development only: the node agents here sign with a shared secret,
-      # and their hotkeys are on no whitelist.
+      GREENCOMPUTE_ADMIN_API_KEY: ${GREENCOMPUTE_ADMIN_API_KEY:-local-staff-key}
+      # Local development only: the node agent here signs with a shared secret,
+      # and its hotkey is on no whitelist.
       GREENCOMPUTE_MINER_HMAC_AUTH: "true"
       GREENCOMPUTE_WHITELIST_ENABLED: "false"
       GREENCOMPUTE_CORS_ALLOW_ORIGINS: ${GREENCOMPUTE_CORS_ALLOW_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
@@ -105,22 +135,21 @@ services:
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
       GREENCOMPUTE_REDIS_URL: redis://redis:6379/0
       GREENCOMPUTE_NATS_URL: nats://nats:4222
-      GREENCOMPUTE_OBJECT_STORE_ENDPOINT: http://minio:9000
-      GREENCOMPUTE_OBJECT_STORE_ACCESS_KEY: greencompute
-      GREENCOMPUTE_OBJECT_STORE_SECRET_KEY: greencompute
       GREENCOMPUTE_REGISTRY_URL: http://registry:5000
       GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
       GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
       GREENCOMPUTE_BUS_TRANSPORT: durable
-      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/control-plane/src
+      # The gateway's code is on the path too: metering a rental charges
+      # the account through the gateway's billing code.
+      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/gateway/src
     depends_on:
       migrate:
         condition: service_completed_successfully
     command: >
-      sh -lc "pip install nats-py psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
+      sh -lc "pip install nats-py psycopg[binary] sqlalchemy fastapi uvicorn pydantic substrate-interface &&
       uvicorn greencompute_control_plane.main:app --host 0.0.0.0 --port 8001"
     ports:
-      - "${GREENCOMPUTE_LOCAL_CONTROL_PLANE_PORT:-28001}:8001"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_CONTROL_PLANE_PORT:-28001}:8001"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/readyz')\""]
       interval: 5s
@@ -132,8 +161,9 @@ services:
     volumes:
       - ../../../:/workspace
     environment:
-      # Local development only: the node agents here sign with a shared secret,
-      # and their hotkeys are on no whitelist.
+      GREENCOMPUTE_ADMIN_API_KEY: ${GREENCOMPUTE_ADMIN_API_KEY:-local-staff-key}
+      # Local development only: the node agent here signs with a shared secret,
+      # and its hotkey is on no whitelist.
       GREENCOMPUTE_MINER_HMAC_AUTH: "true"
       GREENCOMPUTE_WHITELIST_ENABLED: "false"
       GREENCOMPUTE_CORS_ALLOW_ORIGINS: ${GREENCOMPUTE_CORS_ALLOW_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
@@ -141,9 +171,6 @@ services:
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
       GREENCOMPUTE_REDIS_URL: redis://redis:6379/0
       GREENCOMPUTE_NATS_URL: nats://nats:4222
-      GREENCOMPUTE_OBJECT_STORE_ENDPOINT: http://minio:9000
-      GREENCOMPUTE_OBJECT_STORE_ACCESS_KEY: greencompute
-      GREENCOMPUTE_OBJECT_STORE_SECRET_KEY: greencompute
       GREENCOMPUTE_REGISTRY_URL: http://registry:5000
       GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
       GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
@@ -153,10 +180,10 @@ services:
       migrate:
         condition: service_completed_successfully
     command: >
-      sh -lc "pip install nats-py psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
+      sh -lc "pip install nats-py psycopg[binary] sqlalchemy fastapi uvicorn pydantic python-multipart substrate-interface cryptography &&
       uvicorn greencompute_validator.main:app --host 0.0.0.0 --port 8002"
     ports:
-      - "${GREENCOMPUTE_LOCAL_VALIDATOR_PORT:-28002}:8002"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_VALIDATOR_PORT:-28002}:8002"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/readyz')\""]
       interval: 5s
@@ -167,19 +194,19 @@ services:
     working_dir: /workspace/greencompute-api
     volumes:
       - ../../../:/workspace
+      - build-contexts:/tmp/greencompute-builder-contexts
     environment:
+      GREENCOMPUTE_ADMIN_API_KEY: ${GREENCOMPUTE_ADMIN_API_KEY:-local-staff-key}
       GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
       GREENCOMPUTE_DB_BOOTSTRAP: "false"
       GREENCOMPUTE_REDIS_URL: redis://redis:6379/0
       GREENCOMPUTE_NATS_URL: nats://nats:4222
-      GREENCOMPUTE_OBJECT_STORE_ENDPOINT: http://minio:9000
-      GREENCOMPUTE_OBJECT_STORE_ACCESS_KEY: greencompute
-      GREENCOMPUTE_OBJECT_STORE_SECRET_KEY: greencompute
-      GREENCOMPUTE_OBJECT_STORE_BUCKET: greencompute-build-artifacts
       GREENCOMPUTE_REGISTRY_URL: http://registry:5000
       GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
       GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
       GREENCOMPUTE_BUS_TRANSPORT: durable
+      # No object store and no build executor run in this stack, so a build
+      # is accepted and then stays at the staging step.
       GREENCOMPUTE_BUILD_EXECUTION_MODE: live
       GREENCOMPUTE_BUILD_EXECUTOR_ENDPOINT: ""
       PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/builder/src
@@ -190,106 +217,24 @@ services:
       sh -lc "pip install nats-py psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
       uvicorn greencompute_builder.main:app --host 0.0.0.0 --port 8003"
     ports:
-      - "${GREENCOMPUTE_LOCAL_BUILDER_PORT:-28003}:8003"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_BUILDER_PORT:-28003}:8003"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8003/readyz')\""]
       interval: 5s
       timeout: 5s
       retries: 20
-  miner-agent:
-    image: python:3.12-slim
-    working_dir: /workspace/greencompute-miner
-    volumes:
-      - ../../../:/workspace
-    environment:
-      GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
-      GREENCOMPUTE_DB_BOOTSTRAP: "false"
-      GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
-      GREENCOMPUTE_BOOTSTRAP_MINER: "true"
-      GREENCOMPUTE_ALLOW_RUNTIME_FALLBACK: "true"
-      GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
-      GREENCOMPUTE_MINER_HOTKEY: miner-local
-      GREENCOMPUTE_MINER_PAYOUT_ADDRESS: 5FminerLocal
-      GREENCOMPUTE_MINER_AUTH_SECRET: greencompute-miner-local-secret
-      GREENCOMPUTE_MINER_API_BASE_URL: http://miner-agent:8004
-      GREENCOMPUTE_MINER_VALIDATOR_URL: http://validator:8002
-      GREENCOMPUTE_MINER_NODE_ID: node-local
-      GREENCOMPUTE_MINER_GPU_MODEL: a100
-      GREENCOMPUTE_MINER_GPU_COUNT: "1"
-      GREENCOMPUTE_MINER_AVAILABLE_GPUS: "1"
-      GREENCOMPUTE_MINER_VRAM_GB_PER_GPU: "80"
-      GREENCOMPUTE_MINER_CPU_CORES: "32"
-      GREENCOMPUTE_MINER_MEMORY_GB: "128"
-      GREENCOMPUTE_MINER_PERFORMANCE_SCORE: "1.25"
-      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/builder/src:/workspace/greencompute-miner/services/miner-agent/src
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      control-plane:
-        condition: service_healthy
-    command: >
-      sh -lc "pip install psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
-      uvicorn greencompute_miner_agent.main:app --host 0.0.0.0 --port 8004"
-    ports:
-      - "${GREENCOMPUTE_LOCAL_MINER_PORT:-28004}:8004"
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8004/readyz')\""]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-  compute-agent:
-    image: python:3.12-slim
-    working_dir: /workspace/greencompute-compute
-    volumes:
-      - ../../../:/workspace
-    environment:
-      GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
-      GREENCOMPUTE_DB_BOOTSTRAP: "false"
-      GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
-      GREENCOMPUTE_BOOTSTRAP_MINER: "true"
-      GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
-      GREENCOMPUTE_MINER_HOTKEY: compute-local
-      GREENCOMPUTE_MINER_PAYOUT_ADDRESS: 5FcomputeLocal
-      GREENCOMPUTE_MINER_AUTH_SECRET: greencompute-compute-local-secret
-      GREENCOMPUTE_MINER_API_BASE_URL: http://compute-agent:8006
-      GREENCOMPUTE_MINER_VALIDATOR_URL: http://validator:8002
-      GREENCOMPUTE_MINER_NODE_ID: compute-node-local
-      GREENCOMPUTE_GPU_MODEL: a100
-      GREENCOMPUTE_GPU_COUNT: "1"
-      GREENCOMPUTE_VRAM_GB_PER_GPU: "80"
-      GREENCOMPUTE_CPU_CORES: "32"
-      GREENCOMPUTE_MEMORY_GB: "128"
-      GREENCOMPUTE_PERFORMANCE_SCORE: "1.0"
-      GREENCOMPUTE_GPU_SPLIT_UNITS: "100"
-      GREENCOMPUTE_POD_BACKEND: stub
-      GREENCOMPUTE_VM_BACKEND: stub
-      GREENCOMPUTE_SSH_HOST: "0.0.0.0"
-      GREENCOMPUTE_SSH_PORT_RANGE_START: "31000"
-      GREENCOMPUTE_SSH_PORT_RANGE_END: "32000"
-      GREENCOMPUTE_VOLUME_BASE_DIR: /tmp/greencompute-volumes
-      GREENCOMPUTE_SUPPORTED_WORKLOAD_KINDS: pod,vm
-      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/builder/src:/workspace/greencompute-compute/services/compute-agent/src
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      control-plane:
-        condition: service_healthy
-    command: >
-      sh -lc "pip install psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
-      uvicorn greencompute_compute_agent.main:app --host 0.0.0.0 --port 8006"
-    ports:
-      - "${GREENCOMPUTE_LOCAL_COMPUTE_PORT:-28006}:8006"
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8006/readyz')\""]
-      interval: 5s
-      timeout: 5s
-      retries: 20
   node-agent:
     image: python:3.12-slim
-    working_dir: /workspace/greencompute-node
+    # Not the repo folder: the agent takes its call settings from a .env in
+    # its working directory when one exists, and here the values set in this
+    # file must be the ones that apply.
+    working_dir: /srv
     volumes:
       - ../../../:/workspace
+      - gateway-public-key:/run/call-keys:ro
     environment:
+      # No shared secret is set for the agent's own API: a call pass signed
+      # by the gateway is the only way in.
       GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
       GREENCOMPUTE_BOOTSTRAP_MINER: "true"
       GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
@@ -316,56 +261,25 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      call-keys:
+        condition: service_completed_successfully
       control-plane:
         condition: service_healthy
+    # ssh-keygen (openssh-client) makes each pod's key pair, stub backend included.
     command: >
-      sh -lc "pip install httpx fastapi uvicorn pydantic &&
+      sh -lc "apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-client &&
+      pip install httpx fastapi uvicorn pydantic websockets pynacl &&
+      export GREENCOMPUTE_GATEWAY_PUBLIC_KEY=$$(cat /run/call-keys/public-key) &&
       uvicorn greencompute_node_agent.main:app --host 0.0.0.0 --port 8007"
     ports:
-      - "${GREENCOMPUTE_LOCAL_NODE_AGENT_PORT:-28007}:8007"
+      - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_NODE_AGENT_PORT:-28007}:8007"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8007/readyz')\""]
       interval: 5s
       timeout: 5s
       retries: 20
-  miner-agent-b:
-    image: python:3.12-slim
-    working_dir: /workspace/greencompute-miner
-    volumes:
-      - ../../../:/workspace
-    environment:
-      GREENCOMPUTE_DATABASE_URL: postgresql+psycopg://greencompute:greencompute@postgres:5432/greencompute
-      GREENCOMPUTE_DB_BOOTSTRAP: "false"
-      GREENCOMPUTE_ENABLE_BACKGROUND_WORKERS: "true"
-      GREENCOMPUTE_BOOTSTRAP_MINER: "true"
-      GREENCOMPUTE_ALLOW_RUNTIME_FALLBACK: "true"
-      GREENCOMPUTE_WORKER_POLL_INTERVAL_SECONDS: "0.5"
-      GREENCOMPUTE_MINER_HOTKEY: miner-failover
-      GREENCOMPUTE_MINER_PAYOUT_ADDRESS: 5FminerFailover
-      GREENCOMPUTE_MINER_AUTH_SECRET: greencompute-miner-failover-secret
-      GREENCOMPUTE_MINER_API_BASE_URL: http://miner-agent-b:8005
-      GREENCOMPUTE_MINER_VALIDATOR_URL: http://validator:8002
-      GREENCOMPUTE_MINER_NODE_ID: node-failover
-      GREENCOMPUTE_MINER_GPU_MODEL: a100
-      GREENCOMPUTE_MINER_GPU_COUNT: "1"
-      GREENCOMPUTE_MINER_AVAILABLE_GPUS: "1"
-      GREENCOMPUTE_MINER_VRAM_GB_PER_GPU: "80"
-      GREENCOMPUTE_MINER_CPU_CORES: "32"
-      GREENCOMPUTE_MINER_MEMORY_GB: "128"
-      GREENCOMPUTE_MINER_PERFORMANCE_SCORE: "1.1"
-      PYTHONPATH: /workspace/greencompute/protocol/src:/workspace/greencompute-api/packages/persistence/src:/workspace/greencompute-api/services/control-plane/src:/workspace/greencompute-api/services/builder/src:/workspace/greencompute-miner/services/miner-agent/src
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      control-plane:
-        condition: service_healthy
-    command: >
-      sh -lc "pip install psycopg[binary] sqlalchemy fastapi uvicorn pydantic &&
-      uvicorn greencompute_miner_agent.main:app --host 0.0.0.0 --port 8005"
-    ports:
-      - "${GREENCOMPUTE_LOCAL_FAILOVER_MINER_PORT:-28005}:8005"
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8005/readyz')\""]
-      interval: 5s
-      timeout: 5s
-      retries: 20
+
+volumes:
+  gateway-signing-key:
+  gateway-public-key:
+  build-contexts:
