@@ -24,3 +24,6 @@ select = ["E", "F", "I", "B", "UP", "ASYNC", "N"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Some test modules reuse another's app and fixtures (from tests.unit.… import):
+# the repository root is importable however pytest is started.
+pythonpath = ["."]

@@ -67,6 +67,13 @@ jobs:
       #
       # `websockets` (a gateway dependency, listed for clarity) lets the
       # terminal test drive the gateway's WebSocket client against a real server.
+      #
+      # `python-multipart` is the validator's: its application route takes a
+      # form with file uploads, and FastAPI refuses to define such a route
+      # without it, so every test that imports the validator app needs it.
+      #
+      # `httpx2` is what FastAPI's test client (fastapi.testclient) sends
+      # its requests with; no service depends on it at run time.
       - name: Unit tests
         working-directory: greencompute-api
-        run: uv run --package greencompute-gateway --with pytest --with cryptography --with substrate-interface --with websockets pytest tests/unit -q -rs
+        run: uv run --package greencompute-gateway --with pytest --with cryptography --with substrate-interface --with websockets --with python-multipart --with httpx2 pytest tests/unit -q -rs
