@@ -115,7 +115,7 @@ services:
     ports:
       - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_GATEWAY_PORT:-28000}:8000"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -151,7 +151,7 @@ services:
     ports:
       - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_CONTROL_PLANE_PORT:-28001}:8001"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -185,7 +185,7 @@ services:
     ports:
       - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_VALIDATOR_PORT:-28002}:8002"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -219,7 +219,7 @@ services:
     ports:
       - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_BUILDER_PORT:-28003}:8003"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8003/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8003/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -274,7 +274,7 @@ services:
     ports:
       - "${GREENCOMPUTE_LOCAL_BIND_ADDRESS:-127.0.0.1}:${GREENCOMPUTE_LOCAL_NODE_AGENT_PORT:-28007}:8007"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8007/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8007/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20

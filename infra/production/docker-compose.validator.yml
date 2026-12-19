@@ -86,7 +86,7 @@ services:
     ports:
       - "28000:8000"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -123,7 +123,7 @@ services:
     ports:
       - "28001:8001"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -190,7 +190,7 @@ services:
     ports:
       - "28002:8002"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/readyz')\""]
+      test: ["CMD-SHELL", "python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/readyz', timeout=4)\""]
       interval: 5s
       timeout: 5s
       retries: 20
