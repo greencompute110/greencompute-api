@@ -121,6 +121,12 @@ class ControlPlaneService:
         # a DB advisory lock; the capacity re-check in reserve_gpus is the
         # cross-process backstop.)
         self._placement_lock = threading.Lock()
+        # Since when this side has been hearing machines: its first check with
+        # a machine reporting, or the first one after a time when none did.
+        # A machine's silence counts from here at the earliest, because before
+        # it the silence may have been this side's own.
+        self._hearing_since: datetime | None = None
+        self._heard_none = False
         self.usage_aggregator = UsageAggregator()
         self.metrics = get_metrics_store("greencompute-control-plane")
         # deployment id -> when its last health failure was counted (monotonic),
@@ -1726,19 +1732,33 @@ class ControlPlaneService:
           the control plane being cut off, or an outage at the provider, than
           every miner failing together, and there is nowhere to move work to
           anyway.
+        - Coming back from that (or starting up): machines report again one
+          after another, so a machine's silence is counted only from when
+          this side could hear again. Each gets the usual time to report
+          before anything of its is moved or ended.
         """
         observed_at = now or datetime.now(UTC)
         reassigned: list[DeploymentRecord] = []
         assignments = self.repository.list_assignments(statuses=["assigned", "activating", "active"])
-        if assignments and not self._any_miner_reporting(observed_at):
-            self.metrics.increment("deployment.requeue_skipped.all_silent")
-            logger.warning("no miner is reporting; leaving all %d assignments in place", len(assignments))
+        if not self._any_miner_reporting(observed_at):
+            self._heard_none = True
+            if assignments:
+                self.metrics.increment("deployment.requeue_skipped.all_silent")
+                logger.warning("no miner is reporting; leaving all %d assignments in place", len(assignments))
             return reassigned
+        if self._hearing_since is None or self._heard_none:
+            self._hearing_since = observed_at
+            self._heard_none = False
+        heard_for = max(0.0, (observed_at - self._ensure_utc(self._hearing_since)).total_seconds())
         for assignment in assignments:
             problem = self._assignment_problem(assignment, observed_at)
             if problem is None:
                 continue
             reason, silent_for = problem
+            if silent_for is not None:
+                if heard_for <= settings.miner_heartbeat_timeout_seconds:
+                    continue
+                silent_for = min(silent_for, heard_for)
             deployment = self.repository.get_deployment(assignment.deployment_id)
             if deployment is not None and deployment.state == DeploymentState.READY:
                 workload = self.repository.get_workload(deployment.workload_id)
