@@ -74,6 +74,9 @@ jobs:
       #
       # `httpx2` is what FastAPI's test client (fastapi.testclient) sends
       # its requests with; no service depends on it at run time.
+      #
+      # `pytest-github-actions-annotate-failures` names each failed test, with
+      # its message, on the commit and pull request pages.
       - name: Unit tests
         working-directory: greencompute-api
-        run: uv run --package greencompute-gateway --with pytest --with cryptography --with substrate-interface --with websockets --with python-multipart --with httpx2 pytest tests/unit -q -rs
+        run: uv run --package greencompute-gateway --with pytest --with pytest-github-actions-annotate-failures --with cryptography --with substrate-interface --with websockets --with python-multipart --with httpx2 pytest tests/unit -q -rs
